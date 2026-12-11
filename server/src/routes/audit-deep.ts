@@ -70,6 +70,10 @@ export function auditDeepRoutes(): Router {
       // The service returns structured failures (failureReason set) rather
       // than throwing. We treat those as 500 so monitoring sees them, while
       // still returning the (mostly empty) body for the client to introspect.
+      if (result.failureReason === "URL must be a public http(s) address") {
+        res.status(400).json(result);
+        return;
+      }
       if (result.failureReason) {
         res.status(500).json(result);
         return;
