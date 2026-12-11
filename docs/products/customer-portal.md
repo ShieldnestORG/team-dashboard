@@ -50,6 +50,10 @@ storefront / portal SPA  ──>  /api/portal/login          (POST email)
 - **Single-use enforcement:** `consumeMagicLink` updates `consumed_at` with a
   `WHERE consumed_at IS NULL` predicate. The first racing request wins; the
   loser sees `null`.
+- **Sign-in link limits:** `POST /login` sends at most 5 links per client per
+  15 minutes and 3 per email address per hour (the address is keyed by its
+  SHA-256, never stored raw). Over either limit it returns the usual
+  `200 { ok: true }`, sends no email and sets no rate-limit headers.
 
 ### Credential storage
 
