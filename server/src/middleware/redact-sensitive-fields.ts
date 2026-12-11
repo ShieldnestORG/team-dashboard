@@ -83,18 +83,27 @@ export function redactUrl<T extends string | undefined>(url: T, params?: unknown
 
 function redactPathParams(path: string, params: unknown): string {
   if (!isPlainObject(params)) return path;
+  // Route params hold the decoded value, so each segment is decoded before
+  // comparing: the same secret sent with different escapes still matches.
   const secrets = new Set<string>();
   for (const [name, value] of Object.entries(params)) {
     if (typeof value === "string" && value !== "" && isSensitiveKey(name)) {
       secrets.add(value);
-      secrets.add(encodeURIComponent(value));
     }
   }
   if (secrets.size === 0) return path;
   return path
     .split("/")
-    .map((segment) => (secrets.has(segment) ? REDACTED_VALUE : segment))
+    .map((segment) => (secrets.has(decodeSegment(segment)) ? REDACTED_VALUE : segment))
     .join("/");
+}
+
+function decodeSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
 }
 
 // Request and response headers whose values are logged as sent.

@@ -190,6 +190,8 @@ describe("request log redaction of queries, params, URLs and headers", () => {
       "/api/portal/auth?token=url-should-not-log&next=%2Fhome",
       "/api/portal/missing?token=url2-should-not-log",
       "/api/invites/path-should-not-log/onboarding",
+      // Same kind of secret, sent with escapes the router decodes.
+      "/api/invites/enc%2Dshould%2dnot-log/onboarding",
     ]) {
       await request(local.via(app))
         .get(path)
@@ -199,11 +201,11 @@ describe("request log redaction of queries, params, URLs and headers", () => {
         .set("Stripe-Signature", "sig-should-not-log")
         .set("X-Request-Id", "req-1");
     }
-    for (let i = 0; i < 50 && lines.length < 3; i++) {
+    for (let i = 0; i < 50 && lines.length < 4; i++) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
 
-    expect(lines).toHaveLength(3);
+    expect(lines).toHaveLength(4);
     const logged = lines.join("");
     for (const value of [
       "url-should-not-log",
@@ -214,6 +216,7 @@ describe("request log redaction of queries, params, URLs and headers", () => {
       "intel-should-not-log",
       "sig-should-not-log",
       "path-should-not-log",
+      "should%2dnot",
     ]) {
       expect(logged).not.toContain(value);
     }
@@ -231,5 +234,6 @@ describe("request log redaction of queries, params, URLs and headers", () => {
     const third = JSON.parse(lines[2]!);
     expect(third.msg).toBe("GET /api/invites/[redacted]/onboarding 200");
     expect(third.req.url).toBeUndefined();
+    expect(JSON.parse(lines[3]!).msg).toBe("GET /api/invites/[redacted]/onboarding 200");
   });
 });
