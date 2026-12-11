@@ -2,6 +2,7 @@ import { Router } from "express";
 import crypto from "node:crypto";
 import type { Db } from "@paperclipai/db";
 import { logger } from "../middleware/logger.js";
+import { requireBoardCompanyActor } from "../middleware/require-actor.js";
 import {
   generateAuthUrl,
   generateCodeVerifier,
@@ -43,6 +44,19 @@ const COMPANY_ID = process.env.TEAM_DASHBOARD_COMPANY_ID || "";
 
 export function canvaOauthRoutes(db: Db) {
   const router = Router();
+
+  // Board-only, except the provider's redirect back to /callback: its URL is
+  // configured per environment (the default points at a different host than
+  // the API), and it is already gated by the one-time `state` that the (now
+  // board-only) /authorize issued.
+  const boardGuard = requireBoardCompanyActor(COMPANY_ID);
+  router.use((req, res, next) => {
+    if (req.method === "GET" && req.path === "/callback") {
+      next();
+      return;
+    }
+    boardGuard(req, res, next);
+  });
 
   // GET /authorize — start Canva OAuth flow
   router.get("/authorize", (_req, res) => {

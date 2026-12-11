@@ -679,6 +679,9 @@ importers:
       turndown:
         specifier: ^7.2.4
         version: 7.2.4
+      undici:
+        specifier: '>=6.29.0 <7'
+        version: 6.29.0
       ws:
         specifier: '>=8.21.0 <9'
         version: 8.21.0

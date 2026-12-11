@@ -1,4 +1,6 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { Router } from "express";
+import type { Request, RequestHandler } from "express";
 import type { Db } from "@paperclipai/db";
 import { knowledgeTags } from "@paperclipai/db";
 import { eq, sql, type SQL } from "drizzle-orm";
@@ -7,24 +9,40 @@ import { relationshipExtractorService } from "../services/relationship-extractor
 
 const CONTENT_API_KEY = process.env.CONTENT_API_KEY || "";
 
-function requireApiKey(
-  req: { headers: Record<string, string | string[] | undefined> },
-  res: { status: (code: number) => { json: (body: unknown) => void } },
-  next: () => void,
-) {
-  if (!CONTENT_API_KEY) { next(); return; }
+/** True only when CONTENT_API_KEY is configured AND the request presents it. */
+function hasValidContentKey(req: Request): boolean {
+  if (!CONTENT_API_KEY) return false;
   const provided =
-    (req.headers["x-api-key"] as string) ||
-    (req.headers.authorization as string)?.replace("Bearer ", "");
-  if (provided !== CONTENT_API_KEY) {
-    res.status(401).json({ error: "Invalid API key" });
+    (req.headers["x-api-key"] as string | undefined) ||
+    (req.headers.authorization as string | undefined)?.replace("Bearer ", "");
+  if (!provided) return false;
+  const a = createHash("sha256").update(provided).digest();
+  const b = createHash("sha256").update(CONTENT_API_KEY).digest();
+  return timingSafeEqual(a, b);
+}
+
+// Reads: a board user, an agent, or the content key. An unset key never
+// grants access (it used to fail open).
+const requireReadAccess: RequestHandler = (req, res, next) => {
+  if (req.actor?.type === "board" || req.actor?.type === "agent" || hasValidContentKey(req)) {
+    next();
     return;
   }
-  next();
-}
+  res.status(401).json({ error: "authentication required" });
+};
+
+// Writes: a board user or the content key.
+const requireWriteAccess: RequestHandler = (req, res, next) => {
+  if (req.actor?.type === "board" || hasValidContentKey(req)) {
+    next();
+    return;
+  }
+  res.status(req.actor?.type === "agent" ? 403 : 401).json({ error: "board access or a valid API key required" });
+};
 
 export function knowledgeGraphRoutes(db: Db) {
   const router = Router();
+  router.use(requireReadAccess);
   const graph = graphQueryService(db);
   const extractor = relationshipExtractorService(db);
 
@@ -156,7 +174,7 @@ export function knowledgeGraphRoutes(db: Db) {
   });
 
   // POST /api/knowledge-graph/relationships (requires API key)
-  router.post("/relationships", requireApiKey, async (req, res) => {
+  router.post("/relationships", requireWriteAccess, async (req, res) => {
     try {
       const { sourceType, sourceId, relationship, targetType, targetId, confidence, metadata } = req.body as {
         sourceType: string;
@@ -194,7 +212,7 @@ export function knowledgeGraphRoutes(db: Db) {
   });
 
   // PATCH /api/knowledge-graph/relationships/:id
-  router.patch("/relationships/:id", requireApiKey, async (req, res) => {
+  router.patch("/relationships/:id", requireWriteAccess, async (req, res) => {
     try {
       const id = Number(req.params.id as string);
       const { confidence, verified } = req.body as { confidence?: number; verified?: boolean };
@@ -226,7 +244,7 @@ export function knowledgeGraphRoutes(db: Db) {
   });
 
   // DELETE /api/knowledge-graph/relationships/:id
-  router.delete("/relationships/:id", requireApiKey, async (req, res) => {
+  router.delete("/relationships/:id", requireWriteAccess, async (req, res) => {
     try {
       const id = Number(req.params.id as string);
       await db.execute(sql`DELETE FROM company_relationships WHERE id = ${id}`);
@@ -284,7 +302,7 @@ export function knowledgeGraphRoutes(db: Db) {
   });
 
   // POST /api/knowledge-graph/tags
-  router.post("/tags", requireApiKey, async (req, res) => {
+  router.post("/tags", requireWriteAccess, async (req, res) => {
     try {
       const { name, tagType, description, aliases } = req.body as {
         name: string;

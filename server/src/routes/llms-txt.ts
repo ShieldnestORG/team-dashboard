@@ -15,6 +15,7 @@ import type { Db } from "@paperclipai/db";
 import { llmsTxtJobs, llmsTxtOutputs } from "@paperclipai/db";
 import { llmsTxtGenerator, normalizeDomain } from "../services/llms-txt-generator.js";
 import { logger } from "../middleware/logger.js";
+import { SsrfError } from "../lib/ssrf-guard.js";
 
 // Per-IP: 10 generations per hour. Status / file fetches are cheap and
 // covered by the global rate limit only.
@@ -60,9 +61,12 @@ export function llmsTxtRoutes(db: Db): Router {
       const result = await svc.generateForDomain(domain, { accountId, sitemapUrl });
       res.status(202).json({ jobId: result.jobId });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Failed to queue generation";
+      if (err instanceof SsrfError) {
+        res.status(400).json({ error: "Domain and sitemap must be public http(s) addresses" });
+        return;
+      }
       logger.error({ err }, "llms-txt: generate failed");
-      res.status(500).json({ error: msg });
+      res.status(500).json({ error: "Failed to queue generation" });
     }
   });
 

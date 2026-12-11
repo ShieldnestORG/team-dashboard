@@ -22,6 +22,7 @@ import {
 } from "../services/city-collector.js";
 import { findLocalBusinesses, deriveIndustry } from "../services/city-business-finder.js";
 import { logger } from "../middleware/logger.js";
+import { requireBoardCompanyActor } from "../middleware/require-actor.js";
 
 const COMPANY_ID =
   process.env.TEAM_DASHBOARD_COMPANY_ID ||
@@ -37,6 +38,10 @@ interface DirectoryMatchRow extends Record<string, unknown> {
 
 export function citiesRoutes(db: Db) {
   const router = Router();
+
+  // Dashboard-only (City Collector page). Every handler reads or writes the
+  // company's city rows, scrapes, or spends LLM calls, so none is anonymous.
+  router.use(requireBoardCompanyActor(COMPANY_ID));
 
   // -------------------------------------------------------------------------
   // GET / — list collected cities

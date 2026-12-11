@@ -8,12 +8,25 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// Every outbound fetch is checked by the shared SSRF guard, which resolves DNS.
+// Mock DNS so no test touches the network: every name is "public" unless a test
+// maps it elsewhere in `dnsTable`.
+const dnsTable = vi.hoisted(() => new Map<string, string[]>());
+vi.mock("node:dns/promises", () => ({
+  lookup: vi.fn(async (host: string) => {
+    const addrs = dnsTable.get(host) ?? ["93.184.216.34"];
+    return addrs.map((address) => ({ address, family: address.includes(":") ? 6 : 4 }));
+  }),
+}));
+
 import {
   buildOutputs,
   collectUrlsFromSitemap,
   extractSitemapFromRobots,
   extractTagValues,
   groupPagesByPrefix,
+  llmsTxtGenerator,
   normalizeDomain,
   parsePage,
   resolveSitemap,
@@ -307,6 +320,218 @@ describe("runJob (end-to-end against in-memory site)", () => {
     await runJob(db, "j2", "https://nosuch.test", undefined, 500);
     expect(captured.jobs[0].status).toBe("failed");
     expect(captured.jobs[0].error).toMatch(/No sitemap discovered/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Outbound fetch guard — nothing internal is ever requested
+// ---------------------------------------------------------------------------
+
+describe("outbound fetch guard", () => {
+  let originalFetch: typeof fetch;
+  let fetchMock: ReturnType<typeof vi.fn>;
+  const requested = () => fetchMock.mock.calls.map((c) => String(c[0]));
+
+  // Behaves like real fetch: with redirect !== "manual" it follows 3xx itself
+  // (and records the hop), so a caller that skips the guard really reaches the target.
+  function install(handler: (url: string, init?: RequestInit) => Response): void {
+    fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const res = handler(String(url), init);
+      const location = res.headers.get("location");
+      if (init?.redirect !== "manual" && res.status >= 300 && res.status < 400 && location) {
+        return fetchMock(new URL(location, String(url)).toString(), init);
+      }
+      return res;
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+  }
+  function freshJob(id: string) {
+    const captured: { jobs: any[]; outputs: any[] } = { jobs: [{ id, status: "queued" }], outputs: [] };
+    return { captured, db: makeDbStub(captured) };
+  }
+
+  beforeEach(() => {
+    originalFetch = globalThis.fetch;
+    dnsTable.clear();
+  });
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  it.each([
+    ["loopback", "http://127.0.0.1:8080"],
+    ["tailnet address", "http://100.100.100.100:8080"],
+    ["link-local metadata address", "http://169.254.169.254"],
+    ["IPv4-mapped IPv6 loopback", "http://[::ffff:127.0.0.1]:8080"],
+  ])("refuses a %s as the site and fetches nothing", async (_label, domain) => {
+    install(() => new Response("SECRET", { status: 200 }));
+    const { captured, db } = freshJob("g1");
+    await runJob(db, "g1", normalizeDomain(domain)!, undefined, 500);
+    expect(captured.jobs[0].status).toBe("failed");
+    expect(captured.jobs[0].error).toBe("URL not allowed: only public http(s) addresses can be crawled");
+    expect(captured.jobs[0].error).not.toMatch(/\d+\.\d+\.\d+\.\d+/);
+    expect(requested()).toEqual([]);
+  });
+
+  it("refuses a public name that resolves to an internal address", async () => {
+    dnsTable.set("rebind.test", ["10.0.0.7"]);
+    install(() => new Response("SECRET", { status: 200 }));
+    const { captured, db } = freshJob("g2");
+    await runJob(db, "g2", "https://rebind.test", undefined, 500);
+    expect(captured.jobs[0].status).toBe("failed");
+    expect(requested()).toEqual([]);
+  });
+
+  it.each([
+    ["data: sitemap", "data:application/xml,<urlset><url><loc>https://x.com/a</loc></url></urlset>"],
+    [
+      "data: sitemap listing internal pages",
+      "data:application/xml,<urlset><url><loc>http://100.100.100.100:8080/docs</loc></url></urlset>",
+    ],
+    [
+      "percent-encoded data: sitemap",
+      "data:application/xml,%3Curlset%3E%3Curl%3E%3Cloc%3Ehttp%3A%2F%2F127.0.0.1%3A8080%2F%3C%2Floc%3E%3C%2Furl%3E%3C%2Furlset%3E",
+    ],
+    ["base64 data: sitemap", "data:application/xml;base64,PHVybHNldD48L3VybHNldD4="],
+    ["file: sitemap", "file:///etc/app/secrets.env"],
+    ["metadata URL as sitemap", "http://169.254.169.254/latest/meta-data/"],
+  ])("refuses a %s: no job is queued and nothing is fetched", async (_label, sitemapUrl) => {
+    install(() => new Response("SECRET", { status: 200 }));
+    const captured: { jobs: any[]; outputs: any[] } = { jobs: [], outputs: [] };
+    const gen = llmsTxtGenerator(makeDbStub(captured));
+    await expect(gen.generateForDomain("https://public.test", { sitemapUrl })).rejects.toThrow();
+    expect(captured.jobs).toEqual([]);
+    expect(requested()).toEqual([]);
+  });
+
+  it("refuses a data:/file: sitemap hint inside runJob too", async () => {
+    for (const hint of [
+      "data:application/xml,<urlset><url><loc>http://100.100.100.100:8080/docs</loc></url></urlset>",
+      "file:///etc/app/secrets.env",
+    ]) {
+      install(() => new Response("SECRET", { status: 200 }));
+      const { captured, db } = freshJob("g3");
+      await runJob(db, "g3", "https://public.test", hint, 500);
+      expect(captured.jobs[0].status).toBe("failed");
+      expect(requested()).toEqual([]);
+    }
+  });
+
+  it("collectUrlsFromSitemap never fetches a non-http(s) or internal sitemap", async () => {
+    install(() => new Response("SECRET", { status: 200 }));
+    for (const u of [
+      "data:application/xml,<urlset></urlset>",
+      "file:///etc/passwd",
+      "http://127.0.0.1:8080/sitemap.xml",
+      "http://169.254.169.254/latest/meta-data/",
+    ]) {
+      expect(await collectUrlsFromSitemap(u, 100)).toEqual([]);
+    }
+    expect(requested()).toEqual([]);
+  });
+
+  it("skips internal page URLs listed in a public sitemap, keeps the public ones", async () => {
+    const sitemap = `<urlset>
+      <url><loc>https://public.test/</loc></url>
+      <url><loc>http://100.100.100.100:8080/docs</loc></url>
+      <url><loc>http://127.0.0.1:8080/api/health</loc></url>
+      <url><loc>http://169.254.169.254/latest/meta-data/</loc></url>
+      <url><loc>file:///etc/app/secrets.env</loc></url>
+    </urlset>`;
+    install((u, init) => {
+      if (u === "https://public.test/sitemap.xml") return new Response(sitemap, { status: 200 });
+      if (init?.method === "HEAD") return new Response("", { status: u.endsWith("/sitemap.xml") ? 200 : 404 });
+      if (u === "https://public.test/") {
+        return new Response("<html><head><title>Home</title></head><body><h1>Home</h1></body></html>", {
+          status: 200,
+          headers: { "Content-Type": "text/html" },
+        });
+      }
+      return new Response("SECRET", { status: 200, headers: { "Content-Type": "text/html" } });
+    });
+    const { captured, db } = freshJob("g4");
+    await runJob(db, "g4", "https://public.test", undefined, 500);
+    expect(captured.jobs[0].status).toBe("complete");
+    expect(captured.outputs[0].pageCount).toBe(1);
+    expect(captured.outputs[0].llmsTxt).not.toMatch(/100\.100|127\.0\.0\.1|169\.254|file:/);
+    expect(requested().filter((u) => !u.startsWith("https://public.test/"))).toEqual([]);
+  });
+
+  it("refuses a public sitemap that redirects to loopback", async () => {
+    install((u) => {
+      if (u === "https://public.test/sitemap.xml") {
+        return new Response(null, { status: 302, headers: { location: "http://127.0.0.1:8080/secret" } });
+      }
+      return new Response("", { status: 404 });
+    });
+    const { captured, db } = freshJob("g5");
+    await runJob(db, "g5", "https://public.test", "https://public.test/sitemap.xml", 500);
+    expect(captured.jobs[0].status).toBe("failed");
+    expect(requested().filter((u) => u.includes("127.0.0.1"))).toEqual([]);
+  });
+
+  it("drops a page that redirects to an internal address, keeps the others", async () => {
+    const sitemap = `<urlset>
+      <url><loc>https://public.test/good</loc></url>
+      <url><loc>https://public.test/hop</loc></url>
+    </urlset>`;
+    install((u, init) => {
+      if (u === "https://public.test/sitemap.xml") return new Response(sitemap, { status: 200 });
+      if (init?.method === "HEAD") return new Response("", { status: u.endsWith("/sitemap.xml") ? 200 : 404 });
+      if (u === "https://public.test/hop") {
+        return new Response(null, { status: 302, headers: { location: "http://100.100.100.100:8080/internal" } });
+      }
+      if (u === "https://public.test/good") {
+        return new Response("<html><head><title>Good</title></head><body></body></html>", {
+          status: 200,
+          headers: { "Content-Type": "text/html" },
+        });
+      }
+      return new Response("SECRET", { status: 200, headers: { "Content-Type": "text/html" } });
+    });
+    const { captured, db } = freshJob("g6");
+    await runJob(db, "g6", "https://public.test", undefined, 500);
+    expect(captured.jobs[0].status).toBe("complete");
+    expect(captured.outputs[0].pageCount).toBe(1);
+    expect(requested().filter((u) => u.includes("100.100"))).toEqual([]);
+  });
+
+  it("still fetches an ordinary public site, following a public redirect", async () => {
+    const sitemap = `<urlset><url><loc>https://public.test/about</loc></url></urlset>`;
+    install((u, init) => {
+      if (u === "http://public.test/sitemap.xml") {
+        return new Response(null, { status: 301, headers: { location: "https://public.test/sitemap.xml" } });
+      }
+      if (u === "https://public.test/sitemap.xml") return new Response(sitemap, { status: 200 });
+      if (init?.method === "HEAD") return new Response("", { status: u.endsWith("/sitemap.xml") ? 200 : 404 });
+      if (u === "https://public.test/about") {
+        return new Response("<html><head><title>About</title></head><body><h1>About</h1></body></html>", {
+          status: 200,
+          headers: { "Content-Type": "text/html" },
+        });
+      }
+      return new Response("nope", { status: 404 });
+    });
+    const { captured, db } = freshJob("g7");
+    await runJob(db, "g7", "http://public.test", undefined, 500);
+    expect(captured.jobs[0].status).toBe("complete");
+    expect(captured.outputs[0].pageCount).toBe(1);
+    expect(requested()).toContain("https://public.test/about");
+    // Redirects are followed by the guard hop by hop, never by fetch itself.
+    for (const call of fetchMock.mock.calls) {
+      expect((call[1] as RequestInit | undefined)?.redirect).toBe("manual");
+    }
+  });
+
+  it("queues a job for a normal public domain and sitemap", async () => {
+    install(() => new Response("", { status: 404 }));
+    const captured: { jobs: any[]; outputs: any[] } = { jobs: [], outputs: [] };
+    const gen = llmsTxtGenerator(makeDbStub(captured));
+    const { jobId } = await gen.generateForDomain("https://public.test", {
+      sitemapUrl: "https://public.test/sitemap.xml",
+    });
+    expect(jobId).toBeTruthy();
+    expect(captured.jobs.length).toBe(1);
   });
 });
 

@@ -4,6 +4,7 @@ import { eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { xOauthTokens } from "@paperclipai/db";
 import { logger } from "../middleware/logger.js";
+import { requireBoardCompanyActor } from "../middleware/require-actor.js";
 import {
   generateAuthUrl,
   generateCodeVerifier,
@@ -51,6 +52,18 @@ const COMPANY_ID = process.env.TEAM_DASHBOARD_COMPANY_ID || "";
 
 export function xOauthRoutes(db: Db) {
   const router = Router();
+
+  // Board-only, except the provider's redirect back to /callback: that request
+  // may arrive on a host that holds no dashboard session, and it is already
+  // gated by the one-time `state` that the (now board-only) /authorize issued.
+  const boardGuard = requireBoardCompanyActor(COMPANY_ID);
+  router.use((req, res, next) => {
+    if (req.method === "GET" && req.path === "/callback") {
+      next();
+      return;
+    }
+    boardGuard(req, res, next);
+  });
 
   // GET /authorize — start OAuth flow
   // Query param: ?account=primary|coherencedaddy (default: primary)

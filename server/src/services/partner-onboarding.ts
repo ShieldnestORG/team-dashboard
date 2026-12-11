@@ -12,6 +12,7 @@ import { partnerCompanies } from "@paperclipai/db";
 import { callOllamaGenerate } from "./ollama-client.js";
 import { crawleeFallbackEnabled, crawleeScrape } from "./crawlee-fallback.js";
 import { logger } from "../middleware/logger.js";
+import { resolvePublicRedirects } from "../lib/ssrf-guard.js";
 
 const FIRECRAWL_URL =
   process.env.FIRECRAWL_URL || "https://firecrawl.coherencedaddy.com";
@@ -29,6 +30,18 @@ const KNOWN_INDUSTRIES = [
 async function firecrawlScrape(
   url: string,
 ): Promise<{ markdown: string; metadata: Record<string, unknown> }> {
+  // The URL is partner-supplied and Firecrawl follows redirects on its own host,
+  // so resolve the chain here with the SSRF-guarded fetch and send Firecrawl only
+  // the final validated URL. Best effort: Firecrawl still makes its own request.
+  try {
+    url = await resolvePublicRedirects(url, {
+      method: "GET",
+      signal: AbortSignal.timeout(10_000),
+      headers: { "User-Agent": "CoherenceDaddy-partner-onboarding/1.0" },
+    });
+  } catch {
+    throw new Error("Website URL must be a public http(s) address");
+  }
   const res = await fetch(`${FIRECRAWL_URL}/v1/scrape`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: "Bearer self-hosted" },

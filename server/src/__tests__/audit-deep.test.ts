@@ -29,6 +29,19 @@ interface CrawlerFixture {
 
 const fixture: CrawlerFixture = { pages: [] };
 
+// The service checks the URL against the shared SSRF guard, which resolves DNS.
+// Mock DNS so no test touches the network: every name is "public".
+vi.mock("node:dns/promises", () => ({
+  lookup: vi.fn(async () => [{ address: "93.184.216.34", family: 4 }]),
+}));
+
+// Crawler construction record: how many crawlers were built, and the
+// preNavigationHooks each one was given.
+const constructed: Array<{
+  preNavigationHooks?: Array<(ctx: { page: unknown }) => Promise<void>>;
+  launchContext?: { launchOptions?: Record<string, unknown> };
+}> = [];
+
 vi.mock("crawlee", () => {
   class FakePlaywrightCrawler {
     private requestHandler: (ctx: {
@@ -49,7 +62,10 @@ vi.mock("crawlee", () => {
         enqueueLinks: () => Promise<void>;
       }) => Promise<void>;
       failedRequestHandler?: (ctx: { error: Error; request: { url: string } }) => void;
+      preNavigationHooks?: Array<(ctx: { page: unknown }) => Promise<void>>;
+      launchContext?: { launchOptions?: Record<string, unknown> };
     }) {
+      constructed.push({ preNavigationHooks: opts.preNavigationHooks, launchContext: opts.launchContext });
       this.requestHandler = opts.requestHandler;
       this.failedRequestHandler = opts.failedRequestHandler;
     }
@@ -152,6 +168,7 @@ describe("audit-deep service", () => {
     vi.resetModules();
     fixture.pages = [];
     fixture.runThrows = undefined;
+    constructed.length = 0;
     delete process.env.AUDIT_DEEP_ENABLED;
   });
 
@@ -244,5 +261,60 @@ describe("audit-deep service", () => {
     expect(result.url).toBe("https://example.test/");
     expect(result.consoleErrors).toEqual([]);
     expect(result.subPages).toEqual([]);
+  });
+  it.each([
+    "http://127.0.0.1:8080/",
+    "http://100.100.100.100:8080/",
+    "http://169.254.169.254/latest/meta-data/",
+    "http://[::ffff:127.0.0.1]:8080/",
+    "file:///etc/app/secrets.env",
+    "data:text/html,<h1>x</h1>",
+  ])("refuses %s: structured failure, no crawler is started", async (target) => {
+    process.env.AUDIT_DEEP_ENABLED = "true";
+    fixture.pages = [
+      {
+        url: target,
+        consoleErrors: [],
+        pageErrors: [],
+        probe: { brokenImageCount: 0, internalLinks: [], loadTimeMs: 1 },
+        screenshot: Buffer.from("SECRET"),
+      },
+    ];
+
+    const { runDeepAudit } = await import("../services/audit-deep.ts");
+    const result = await runDeepAudit(target, { maxLinks: 0 });
+
+    expect(result.failureReason).toBe("URL must be a public http(s) address");
+    expect(result.screenshotBase64).toBeNull();
+    expect(constructed).toEqual([]);
+  });
+
+  it("gives the crawler a pre-navigation hook that installs the browser SSRF guard", async () => {
+    process.env.AUDIT_DEEP_ENABLED = "true";
+    fixture.pages = [
+      {
+        url: "https://example.test/",
+        consoleErrors: [],
+        pageErrors: [],
+        probe: { brokenImageCount: 0, internalLinks: [], loadTimeMs: 1 },
+      },
+    ];
+
+    const { runDeepAudit } = await import("../services/audit-deep.ts");
+    await runDeepAudit("https://example.test/", { maxLinks: 0 });
+
+    expect(constructed.length).toBe(1);
+    const hooks = constructed[0]!.preNavigationHooks ?? [];
+    expect(hooks.length).toBe(1);
+    const routeCalls: string[] = [];
+    const wsCalls: string[] = [];
+    const context = {
+      route: async (pattern: string) => void routeCalls.push(pattern),
+      routeWebSocket: async (pattern: RegExp) => void wsCalls.push(String(pattern)),
+    };
+    await hooks[0]!({ page: { context: () => context } });
+    expect(routeCalls).toEqual(["**/*"]);
+    expect(wsCalls.length).toBe(1);
+    expect(constructed[0]!.launchContext?.launchOptions?.serviceWorkers).toBe("block");
   });
 });

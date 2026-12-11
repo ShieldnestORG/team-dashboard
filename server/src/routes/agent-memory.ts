@@ -1,10 +1,14 @@
 import { Router } from "express";
 import type { Db } from "@paperclipai/db";
 import { agentMemoryService } from "../services/agent-memory.js";
+import { requireBoardActor } from "../middleware/require-actor.js";
 
 export function agentMemoryRoutes(db: Db) {
   const router = Router();
   const memory = agentMemoryService(db);
+
+  // Dashboard-only surface (the Knowledge Graph page); no HTTP agent callers.
+  router.use(requireBoardActor());
 
   // GET /api/agent-memory/stats
   router.get("/stats", async (_req, res) => {

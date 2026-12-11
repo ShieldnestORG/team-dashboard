@@ -111,6 +111,27 @@ describe("POST /api/llms-txt/generate", () => {
   });
 });
 
+describe("POST /api/llms-txt/generate refusals", () => {
+  it("answers 400 with a generic message when the fetch guard refuses the address", async () => {
+    const { SsrfError } = await import("../lib/ssrf-guard.js");
+    generateForDomain.mockRejectedValueOnce(new SsrfError("Blocked private/reserved IP address: 127.0.0.1"));
+    const res = await request(local.via(buildApp()))
+      .post("/api/llms-txt/generate")
+      .send({ domain: "http://127.0.0.1:3100", email: "a@example.com" });
+    expect(res.status).toBe(400);
+    expect(JSON.stringify(res.body)).not.toContain("127.0.0.1");
+  });
+
+  it("does not echo internal error text on other failures", async () => {
+    generateForDomain.mockRejectedValueOnce(new Error("Failed query: select secret_column from x"));
+    const res = await request(local.via(buildApp()))
+      .post("/api/llms-txt/generate")
+      .send({ domain: "https://example.com", email: "a@example.com" });
+    expect(res.status).toBe(500);
+    expect(JSON.stringify(res.body)).not.toContain("Failed query");
+  });
+});
+
 describe("GET /api/llms-txt/jobs/:id", () => {
   it("returns 404 when job not found", async () => {
     const res = await request(local.via(buildApp([]))).get("/api/llms-txt/jobs/missing");
