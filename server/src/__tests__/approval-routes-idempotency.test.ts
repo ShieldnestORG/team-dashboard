@@ -176,4 +176,41 @@ describe("approval routes idempotent retries", () => {
     expect(res.status).toBe(403);
     expect(mockApprovalService.requestRevision).not.toHaveBeenCalled();
   });
+  describe("records the signed-in caller as the decider", () => {
+    const pending = {
+      id: "approval-1",
+      companyId: "company-1",
+      type: "hire_agent",
+      status: "pending",
+      payload: {},
+      requestedByAgentId: "agent-1",
+    };
+
+    it("ignores decidedByUserId in an approve body", async () => {
+      mockApprovalService.getById.mockResolvedValue(pending);
+      mockApprovalService.approve.mockResolvedValue({ approval: { ...pending, status: "approved" }, applied: false });
+      await request(local.via(createApp()))
+        .post("/api/approvals/approval-1/approve")
+        .send({ decidedByUserId: "someone-else" });
+      expect(mockApprovalService.approve).toHaveBeenCalledWith("approval-1", "user-1", undefined);
+    });
+
+    it("ignores decidedByUserId in a reject body", async () => {
+      mockApprovalService.getById.mockResolvedValue(pending);
+      mockApprovalService.reject.mockResolvedValue({ approval: { ...pending, status: "rejected" }, applied: false });
+      await request(local.via(createApp()))
+        .post("/api/approvals/approval-1/reject")
+        .send({ decidedByUserId: "someone-else" });
+      expect(mockApprovalService.reject).toHaveBeenCalledWith("approval-1", "user-1", undefined);
+    });
+
+    it("ignores decidedByUserId in a revision request body", async () => {
+      mockApprovalService.getById.mockResolvedValue(pending);
+      mockApprovalService.requestRevision.mockResolvedValue({ ...pending, status: "revision_requested" });
+      await request(local.via(createApp()))
+        .post("/api/approvals/approval-1/request-revision")
+        .send({ decidedByUserId: "someone-else" });
+      expect(mockApprovalService.requestRevision).toHaveBeenCalledWith("approval-1", "user-1", undefined);
+    });
+  });
 });

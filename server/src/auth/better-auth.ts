@@ -12,6 +12,7 @@ import {
   authVerifications,
 } from "@paperclipai/db";
 import type { Config } from "../config.js";
+import { isDeployedFrontEndOrigin } from "../middleware/browser-boundary.js";
 import { sendPasswordResetEmail } from "../services/email-templates.js";
 
 export type BetterAuthSessionUser = {
@@ -89,10 +90,8 @@ export function createBetterAuthInstance(db: Db, config: Config, trustedOrigins?
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     trustedOrigins: ((request?: any) => {
       const origin = String(request?.headers?.get?.("origin") ?? "");
-      // Allow any Vercel preview/production deployment
-      if (origin.endsWith(".vercel.app")) return [origin];
-      // Allow coherencedaddy.com domains
-      if (origin.endsWith("coherencedaddy.com")) return [origin];
+      // Vercel deployments and coherencedaddy.com hosts, matched on scheme and host
+      if (isDeployedFrontEndOrigin(origin)) return [origin];
       // Fall back to explicit list
       return effectiveTrustedOrigins;
     }) as any,

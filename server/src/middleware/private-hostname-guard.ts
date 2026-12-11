@@ -1,4 +1,16 @@
 import type { Request, RequestHandler } from "express";
+import type { DeploymentExposure, DeploymentMode } from "@paperclipai/shared";
+
+/** Private deployments check the Host header in both modes; local_trusted has no sign-in to fall back on. */
+export function shouldEnablePrivateHostnameGuard(opts: {
+  deploymentMode: DeploymentMode;
+  deploymentExposure: DeploymentExposure;
+}): boolean {
+  return (
+    opts.deploymentExposure === "private" &&
+    (opts.deploymentMode === "local_trusted" || opts.deploymentMode === "authenticated")
+  );
+}
 
 function isLoopbackHostname(hostname: string): boolean {
   const normalized = hostname.trim().toLowerCase();

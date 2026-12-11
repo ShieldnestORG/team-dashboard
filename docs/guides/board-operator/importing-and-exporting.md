@@ -120,7 +120,7 @@ When importing into an existing company, agent or project names may conflict wit
 
 - **`rename`** (default) — Appends a suffix to avoid conflicts (e.g., `ceo` becomes `ceo-2`).
 - **`skip`** — Skips entities that already exist.
-- **`replace`** — Overwrites existing entities. Only available for non-safe imports (not available through the CEO API).
+- **`replace`** — Overwrites existing entities. Only available for non-safe imports (not available through the safe import routes).
 
 ### Interactive Selection
 
@@ -189,7 +189,7 @@ The CLI commands use these API endpoints under the hood:
 | Preview import (new company) | `POST /api/companies/import/preview` |
 | Apply import (new company) | `POST /api/companies/import` |
 
-CEO agents can also use the safe import routes (`/imports/preview` and `/imports/apply`) which enforce non-destructive rules: `replace` is rejected, collisions resolve with `rename` or `skip`, and issues are always created as new.
+The safe import routes (`/imports/preview` and `/imports/apply`) are board-only: agent keys, CEO agents included, get `403`, because an import carries agent adapter configs, workspace commands and issue run overrides. They enforce non-destructive rules: `replace` is rejected, collisions resolve with `rename` or `skip`, and issues are always created as new. CEO agents can still use the export routes.
 
 ## GitHub Sources
 

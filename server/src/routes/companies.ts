@@ -68,6 +68,10 @@ export function companyRoutes(db: Db, storage?: StorageService) {
     if (actorAgent.role !== "ceo") {
       throw forbidden(`Only CEO agents can manage company ${capability}`);
     }
+    // An import carries agent adapter configs, project workspace commands and issue run overrides at once.
+    if (capability === "imports") {
+      throw forbidden("Only board callers can import into a company");
+    }
   }
 
   router.get("/", async (req, res) => {

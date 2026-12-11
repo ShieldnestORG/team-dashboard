@@ -11,7 +11,12 @@ import { authRateLimit, globalRateLimit } from "./middleware/global-rate-limit.j
 import { actorMiddleware } from "./middleware/auth.js";
 import { boardMutationGuard } from "./middleware/board-mutation-guard.js";
 import { marketingRoleGate } from "./middleware/marketing-role-gate.js";
-import { privateHostnameGuard, resolvePrivateHostnameAllowSet } from "./middleware/private-hostname-guard.js";
+import {
+  privateHostnameGuard,
+  resolvePrivateHostnameAllowSet,
+  shouldEnablePrivateHostnameGuard,
+} from "./middleware/private-hostname-guard.js";
+import { CORS_ALLOWED_ORIGINS, frameGuard } from "./middleware/browser-boundary.js";
 import { healthRoutes } from "./routes/health.js";
 import { companyRoutes } from "./routes/companies.js";
 import { companySkillRoutes } from "./routes/company-skills.js";
@@ -223,14 +228,10 @@ export async function createApp(
   }
 
   app.use(cors({
-    origin: [
-      /\.vercel\.app$/,
-      /\.coherencedaddy\.com$/,
-      "https://coherencedaddy.com",
-      /localhost/,
-    ],
+    origin: CORS_ALLOWED_ORIGINS,
     credentials: true,
   }));
+  app.use(frameGuard);
   // Stripe webhooks need raw body for signature verification — mount before JSON parser.
   app.use("/api/intel-billing", intelBillingWebhookRouter(db));
   app.use("/api/bundles", bundleWebhookRouter(db));
@@ -252,8 +253,10 @@ export async function createApp(
   }));
   app.use(httpLogger);
   app.use(globalRateLimit);
-  const privateHostnameGateEnabled =
-    opts.deploymentMode === "authenticated" && opts.deploymentExposure === "private";
+  const privateHostnameGateEnabled = shouldEnablePrivateHostnameGuard({
+    deploymentMode: opts.deploymentMode,
+    deploymentExposure: opts.deploymentExposure,
+  });
   const privateHostnameAllowSet = resolvePrivateHostnameAllowSet({
     allowedHostnames: opts.allowedHostnames,
     bindHost: opts.bindHost,

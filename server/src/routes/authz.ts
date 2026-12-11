@@ -10,6 +10,12 @@ import { forbidden, unauthorized } from "../errors.js";
 // route or router level. See PR #65 + the admin-access-log batch follow-ups.
 // ---------------------------------------------------------------------------
 
+export function assertAuthenticated(req: Request) {
+  if (req.actor.type === "none") {
+    throw unauthorized();
+  }
+}
+
 export function assertBoard(req: Request) {
   if (req.actor.type !== "board") {
     throw forbidden("Board access required");
