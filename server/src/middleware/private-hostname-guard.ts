@@ -18,7 +18,9 @@ function isLoopbackHostname(hostname: string): boolean {
 }
 
 function extractHostname(req: Request): string | null {
-  const forwardedHost = req.header("x-forwarded-host")?.split(",")[0]?.trim();
+  // X-Forwarded-Host counts only behind a trusted proxy; a browser page can set it itself.
+  const trustProxy = Boolean(req.app?.get?.("trust proxy"));
+  const forwardedHost = trustProxy ? req.header("x-forwarded-host")?.split(",")[0]?.trim() : undefined;
   const hostHeader = req.header("host")?.trim();
   const raw = forwardedHost || hostHeader;
   if (!raw) return null;

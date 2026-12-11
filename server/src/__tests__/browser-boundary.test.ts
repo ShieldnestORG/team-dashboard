@@ -27,6 +27,8 @@ describe("CORS allow-list", () => {
     "http://app.coherencedaddy.com",
     "http://preview.vercel.app",
     "https://vercel.app.attacker.example",
+    "https://someone-elses-app.vercel.app",
+    "https://team-dashboard-evil.vercel.app",
   ]) {
     it(`does not reflect ${origin}`, async () => {
       const res = await request(local.via(corsApp())).get("/ping").set("Origin", origin);
@@ -37,7 +39,8 @@ describe("CORS allow-list", () => {
   for (const origin of [
     "https://coherencedaddy.com",
     "https://api.coherencedaddy.com",
-    "https://team-dashboard-git-main-shieldnest.vercel.app",
+    "https://team-dashboard-cyan.vercel.app",
+    "https://team-dashboard-q3wbse774-shieldnestorg.vercel.app",
     "http://localhost:5173",
   ]) {
     it(`reflects ${origin}`, async () => {
@@ -48,15 +51,17 @@ describe("CORS allow-list", () => {
 });
 
 describe("deployed front-end origins (better-auth redirect targets)", () => {
-  it("accepts Vercel and coherencedaddy.com hosts over https", () => {
-    expect(isDeployedFrontEndOrigin("https://x.vercel.app")).toBe(true);
+  it("accepts our Vercel deployments and coherencedaddy.com hosts over https", () => {
+    expect(isDeployedFrontEndOrigin("https://team-dashboard-cyan.vercel.app")).toBe(true);
+    expect(isDeployedFrontEndOrigin("https://coherencedaddy-p3b0df94y-shieldnestorg.vercel.app")).toBe(true);
     expect(isDeployedFrontEndOrigin("https://affiliates.coherencedaddy.com")).toBe(true);
     expect(isDeployedFrontEndOrigin("https://coherencedaddy.com")).toBe(true);
   });
 
   it("rejects look-alikes, plain http and localhost", () => {
     expect(isDeployedFrontEndOrigin("https://evilcoherencedaddy.com")).toBe(false);
-    expect(isDeployedFrontEndOrigin("http://x.vercel.app")).toBe(false);
+    expect(isDeployedFrontEndOrigin("https://x.vercel.app")).toBe(false);
+    expect(isDeployedFrontEndOrigin("http://team-dashboard-cyan.vercel.app")).toBe(false);
     expect(isDeployedFrontEndOrigin("http://localhost:5173")).toBe(false);
     expect(isDeployedFrontEndOrigin("")).toBe(false);
   });

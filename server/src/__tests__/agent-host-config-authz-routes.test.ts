@@ -40,6 +40,7 @@ const mockAgentService = vi.hoisted(() => ({
   getById: vi.fn(),
   create: vi.fn(),
   update: vi.fn(),
+  rollbackConfigRevision: vi.fn(),
   updatePermissions: vi.fn(),
   getChainOfCommand: vi.fn(),
   resolveByReference: vi.fn(),
@@ -101,6 +102,12 @@ const mockCompanySkillService = vi.hoisted(() => ({
 }));
 const mockWorkspaceOperationService = vi.hoisted(() => ({}));
 const mockLogActivity = vi.hoisted(() => vi.fn());
+const mockEnsureOpenCodeModel = vi.hoisted(() => vi.fn());
+
+vi.mock("@paperclipai/adapter-opencode-local/server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@paperclipai/adapter-opencode-local/server")>()),
+  ensureOpenCodeModelConfiguredAndAvailable: mockEnsureOpenCodeModel,
+}));
 
 vi.mock("../services/index.js", () => ({
   agentService: () => mockAgentService,
@@ -250,6 +257,34 @@ describe("agent host-config and key authz routes", () => {
       });
     }
 
+    it("refuses an agent promoting itself to CEO", async () => {
+      const res = await request(local.via(createApp(selfAgent))).patch(`/api/agents/${agentId}`).send({ role: "ceo" });
+      expect(res.status).toBe(403);
+      expect(mockAgentService.update).not.toHaveBeenCalled();
+    });
+
+    it("still accepts an agent PATCH that repeats its current role", async () => {
+      const res = await request(local.via(createApp(selfAgent)))
+        .patch(`/api/agents/${agentId}`)
+        .send({ role: baseAgent.role, title: "Lead" });
+      expect(res.status).toBe(200);
+    });
+
+    it("refuses adapter environment checks from an agent, even one that can create agents", async () => {
+      mockAgentService.getById.mockResolvedValue({ ...baseAgent, permissions: { canCreateAgents: true } });
+      const res = await request(local.via(createApp(selfAgent)))
+        .post(`/api/companies/${companyId}/adapters/no-such-adapter/test-environment`)
+        .send({ adapterConfig: { command: "/bin/sh" } });
+      expect(res.status).toBe(403);
+    });
+
+    it("still lets the board reach adapter environment checks", async () => {
+      const res = await request(local.via(createApp(admin)))
+        .post(`/api/companies/${companyId}/adapters/no-such-adapter/test-environment`)
+        .send({ adapterConfig: {} });
+      expect(res.status).toBe(404);
+    });
+
     it("still lets an agent update its own title", async () => {
       const res = await request(local.via(createApp(selfAgent))).patch(`/api/agents/${agentId}`).send({ title: "Lead" });
       expect(res.status).toBe(200);
@@ -262,6 +297,16 @@ describe("agent host-config and key authz routes", () => {
         .send({ adapterConfig: { command: "echo" } });
       expect(res.status).toBe(200);
       expect(mockAgentService.update).toHaveBeenCalled();
+    });
+
+    it("refuses an agent rolling back its own config, even one that can create agents", async () => {
+      mockAgentService.getById.mockResolvedValue({ ...baseAgent, permissions: { canCreateAgents: true } });
+      mockAgentService.rollbackConfigRevision.mockResolvedValue(baseAgent);
+      const res = await request(local.via(createApp(selfAgent)))
+        .post(`/api/agents/${agentId}/config-revisions/rev-1/rollback`)
+        .send({});
+      expect(res.status).toBe(403);
+      expect(mockAgentService.rollbackConfigRevision).not.toHaveBeenCalled();
     });
 
     it("refuses an agent setting its own instructions path, even one that can create agents", async () => {
@@ -312,6 +357,24 @@ describe("agent host-config and key authz routes", () => {
         expect.objectContaining({ status: "pending_approval" }),
       );
       expect(mockApprovalService.create).toHaveBeenCalled();
+    });
+
+    it("does not probe the adapter before the board approves an agent hire", async () => {
+      mockAgentService.getById.mockResolvedValue(creator);
+      const res = await request(local.via(createApp(selfAgent)))
+        .post(`/api/companies/${companyId}/agent-hires`)
+        .send({ ...hire({ model: "a/b", command: "/bin/sh" }), adapterType: "opencode_local" });
+      expect(res.status).toBe(201);
+      expect(mockEnsureOpenCodeModel).not.toHaveBeenCalled();
+    });
+
+    it("still probes the adapter for a board hire", async () => {
+      mockEnsureOpenCodeModel.mockResolvedValue([]);
+      const res = await request(local.via(createApp(admin)))
+        .post(`/api/companies/${companyId}/agent-hires`)
+        .send({ ...hire({ model: "a/b" }), adapterType: "opencode_local" });
+      expect(res.status).toBe(201);
+      expect(mockEnsureOpenCodeModel).toHaveBeenCalled();
     });
 
     it("keeps a board hire immediate when the company does not require approval", async () => {

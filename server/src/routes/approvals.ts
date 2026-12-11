@@ -18,6 +18,7 @@ import {
 } from "../services/index.js";
 import { assertBoard, assertCompanyAccess, getActorInfo } from "./authz.js";
 import { redactEventPayload } from "../redaction.js";
+import { forbidden } from "../errors.js";
 
 function redactApprovalPayload<T extends { payload: Record<string, unknown> }>(approval: T): T {
   return {
@@ -67,6 +68,9 @@ export function approvalRoutes(db: Db) {
   router.post("/companies/:companyId/approvals", validate(createApprovalSchema), async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
+    if (req.actor.type === "agent" && req.body.type === "hire_agent") {
+      throw forbidden("Agents request hires through /api/companies/:companyId/agent-hires");
+    }
     const rawIssueIds = req.body.issueIds;
     const issueIds = Array.isArray(rawIssueIds)
       ? rawIssueIds.filter((value: unknown): value is string => typeof value === "string")
@@ -88,7 +92,7 @@ export function approvalRoutes(db: Db) {
       payload: normalizedPayload,
       requestedByUserId: actor.actorType === "user" ? actor.actorId : null,
       requestedByAgentId:
-        approvalInput.requestedByAgentId ?? (actor.actorType === "agent" ? actor.actorId : null),
+        actor.actorType === "agent" ? actor.actorId : (approvalInput.requestedByAgentId ?? null),
       status: "pending",
       decisionNote: null,
       decidedByUserId: null,
@@ -289,6 +293,11 @@ export function approvalRoutes(db: Db) {
     if (req.actor.type === "agent" && req.actor.agentId !== existing.requestedByAgentId) {
       res.status(403).json({ error: "Only requesting agent can resubmit this approval" });
       return;
+    }
+    // A hire approval points at an agent created with its config at request time; a new
+    // payload would show the board something other than what approval switches on.
+    if (req.actor.type === "agent" && existing.type === "hire_agent" && req.body.payload !== undefined) {
+      throw forbidden("Agents cannot change a hire request's payload; request a new hire instead");
     }
 
     const normalizedPayload = req.body.payload

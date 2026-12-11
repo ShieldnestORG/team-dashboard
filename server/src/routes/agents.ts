@@ -700,6 +700,9 @@ export function agentRoutes(db: Db) {
       const companyId = req.params.companyId as string;
       const type = req.params.type as string;
       await assertCanReadConfigurations(req, companyId);
+      if (req.actor.type === "agent") {
+        throw forbidden("Agent-authenticated callers cannot run adapter environment checks");
+      }
 
       const adapter = findServerAdapter(type);
       if (!adapter) {
@@ -1086,6 +1089,9 @@ export function agentRoutes(db: Db) {
       return;
     }
     await assertCanUpdateAgent(req, existing);
+    if (req.actor.type === "agent") {
+      throw forbidden("Agent-authenticated callers cannot change how an agent runs (config rollback)");
+    }
 
     const actor = getActorInfo(req);
     const updated = await svc.rollbackConfigRevision(id, revisionId, {
@@ -1201,11 +1207,15 @@ export function agentRoutes(db: Db) {
       desiredSkillAssignment.adapterConfig,
       { strictMode: strictSecretsMode },
     );
-    await assertAdapterConfigConstraints(
-      companyId,
-      hireInput.adapterType,
-      normalizedAdapterConfig,
-    );
+    // An agent-requested hire waits for board approval; probing the adapter here would
+    // start the requested command before the board has seen it.
+    if (req.actor.type !== "agent") {
+      await assertAdapterConfigConstraints(
+        companyId,
+        hireInput.adapterType,
+        normalizedAdapterConfig,
+      );
+    }
     const normalizedHireInput = {
       ...hireInput,
       adapterConfig: normalizedAdapterConfig,
@@ -1727,6 +1737,9 @@ export function agentRoutes(db: Db) {
       );
       if (runKeys.length > 0) {
         throw forbidden(`Agent-authenticated callers cannot change how an agent runs (${runKeys.join(", ")})`);
+      }
+      if (req.body.role !== undefined && req.body.role !== existing.role) {
+        throw forbidden("Agent-authenticated callers cannot change an agent's role");
       }
     }
 

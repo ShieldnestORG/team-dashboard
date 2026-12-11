@@ -6,9 +6,11 @@ import type { RequestHandler } from "express";
  * "coherencedaddy.com" without a dot before it) does not match.
  */
 
-/** Deployed front ends: Vercel deployments and coherencedaddy.com hosts. */
+/** Deployed front ends: our Vercel deployments and coherencedaddy.com hosts. */
 const DEPLOYED_ORIGINS: Array<string | RegExp> = [
-  /^https:\/\/[a-z0-9-]+\.vercel\.app$/,
+  // Our own Vercel deployments only: the production alias and the team's preview URLs.
+  "https://team-dashboard-cyan.vercel.app",
+  /^https:\/\/[a-z0-9-]+-shieldnestorg\.vercel\.app$/,
   /^https:\/\/([a-z0-9-]+\.)+coherencedaddy\.com$/,
   "https://coherencedaddy.com",
 ];
