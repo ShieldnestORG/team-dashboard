@@ -11,6 +11,7 @@ import type { Db } from "@paperclipai/db";
 import { partnerCompanies, partnerClicks, partnerSiteContent } from "@paperclipai/db";
 import { sendAlert } from "./alerting.js";
 import { logger } from "../middleware/logger.js";
+import { safeFetch } from "../lib/ssrf-guard.js";
 
 const COMPANY_ID =
   process.env.TEAM_DASHBOARD_COMPANY_ID ||
@@ -409,7 +410,7 @@ export async function checkPartnerSiteHealth(db: Db): Promise<void> {
     if (!p.siteUrl) continue;
 
     try {
-      const resp = await fetch(p.siteUrl, {
+      const resp = await safeFetch(p.siteUrl, {
         method: "HEAD",
         signal: AbortSignal.timeout(10000),
       });

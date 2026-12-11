@@ -14,6 +14,7 @@
 // instead of throwing.
 // ---------------------------------------------------------------------------
 import { logger } from "../middleware/logger.js";
+import { assertPublicHttpUrl, installBrowserSsrfGuard } from "../lib/ssrf-guard.js";
 
 const DEFAULT_TIMEOUT_MS = 45_000;
 const DEFAULT_MAX_LINKS = 0;
@@ -183,6 +184,16 @@ export async function runDeepAudit(
     return result;
   }
 
+  // Public http(s) targets only; the page-level guard below covers redirects,
+  // sub-pages and sub-requests the browser makes after this check.
+  try {
+    await assertPublicHttpUrl(url);
+  } catch (err) {
+    logger.warn({ err, url }, "audit-deep: URL refused by SSRF guard");
+    result.failureReason = "URL must be a public http(s) address";
+    return result;
+  }
+
   const timeoutMs = Math.max(5_000, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   const maxLinks = Math.max(0, Math.min(HARD_MAX_LINKS, opts.maxLinks ?? DEFAULT_MAX_LINKS));
   const captureScreenshot = opts.captureScreenshot ?? true;
@@ -217,6 +228,11 @@ export async function runDeepAudit(
         args: ["--no-sandbox", "--disable-dev-shm-usage"],
       },
     },
+    preNavigationHooks: [
+      async ({ page }) => {
+        await installBrowserSsrfGuard(page);
+      },
+    ],
     async requestHandler({ page, request, enqueueLinks: _enqueueLinks }) {
       const consoleErrors: string[] = [];
       const pageErrors: string[] = [];

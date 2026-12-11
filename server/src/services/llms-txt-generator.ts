@@ -23,6 +23,7 @@ import { JSDOM } from "jsdom";
 import type { Db } from "@paperclipai/db";
 import { llmsTxtJobs, llmsTxtOutputs } from "@paperclipai/db";
 import { logger } from "../middleware/logger.js";
+import { assertPublicHttpUrl, safeFetch, SsrfError } from "../lib/ssrf-guard.js";
 
 const DEFAULT_MAX_PAGES = 500;
 const FETCH_TIMEOUT_MS = 15_000;
@@ -62,6 +63,9 @@ export function llmsTxtGenerator(db: Db) {
     if (!domain) {
       throw new Error("Invalid domain");
     }
+    // Refuse before queueing anything: the site and any caller-supplied sitemap
+    // must be plain public http(s) URLs (no data:, file:, private/internal hosts).
+    await assertCrawlTargets(domain, opts.sitemapUrl);
 
     const [job] = await db
       .insert(llmsTxtJobs)
@@ -104,6 +108,9 @@ export async function runJob(
       .set({ status: "crawling" })
       .where(eq(llmsTxtJobs.id, jobId));
 
+    // Defence in depth: runJob is exported, so re-validate here too.
+    await assertCrawlTargets(domain, sitemapHint);
+
     const sitemapUrl = sitemapHint ?? (await resolveSitemap(domain));
     if (!sitemapUrl) {
       throw new Error(
@@ -141,7 +148,14 @@ export async function runJob(
       .set({ status: "complete", completedAt: new Date() })
       .where(eq(llmsTxtJobs.id, jobId));
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+    // Guard errors can carry resolved internal addresses; the job row is served
+    // to the caller, so persist a generic message and keep the detail in logs.
+    const message =
+      err instanceof SsrfError
+        ? "URL not allowed: only public http(s) addresses can be crawled"
+        : err instanceof Error
+          ? err.message
+          : String(err);
     logger.warn({ jobId, domain, err }, "llms-txt-generator: job failed");
     await db
       .update(llmsTxtJobs)
@@ -153,6 +167,18 @@ export async function runJob(
 // ---------------------------------------------------------------------------
 // Domain + sitemap resolution
 // ---------------------------------------------------------------------------
+
+/**
+ * Throws `SsrfError` unless the domain (and the sitemap, if one was supplied)
+ * is a public http(s) URL. A supplied sitemap must be http(s) outright, so
+ * data: and file: inputs are refused before any DNS or network work.
+ */
+async function assertCrawlTargets(domain: string, sitemapUrl: string | undefined): Promise<void> {
+  await assertPublicHttpUrl(domain);
+  if (sitemapUrl !== undefined) {
+    await assertPublicHttpUrl(sitemapUrl);
+  }
+}
 
 export function normalizeDomain(input: string): string | null {
   if (typeof input !== "string") return null;
@@ -508,14 +534,14 @@ async function fetchWithTimeout(url: string, init: RequestInit = {}): Promise<Re
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   try {
-    return await fetch(url, {
+    // safeFetch validates the URL and every redirect hop against the SSRF guard.
+    return await safeFetch(url, {
       ...init,
       signal: controller.signal,
       headers: {
         "User-Agent": USER_AGENT,
         ...(init.headers ?? {}),
       },
-      redirect: "follow",
     });
   } finally {
     clearTimeout(timer);

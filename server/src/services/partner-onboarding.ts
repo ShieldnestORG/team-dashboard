@@ -12,6 +12,7 @@ import { partnerCompanies } from "@paperclipai/db";
 import { callOllamaGenerate } from "./ollama-client.js";
 import { crawleeFallbackEnabled, crawleeScrape } from "./crawlee-fallback.js";
 import { logger } from "../middleware/logger.js";
+import { assertPublicHttpUrl } from "../lib/ssrf-guard.js";
 
 const FIRECRAWL_URL =
   process.env.FIRECRAWL_URL || "https://firecrawl.coherencedaddy.com";
@@ -29,6 +30,12 @@ const KNOWN_INDUSTRIES = [
 async function firecrawlScrape(
   url: string,
 ): Promise<{ markdown: string; metadata: Record<string, unknown> }> {
+  // The URL is partner-supplied; Firecrawl would fetch whatever it is given.
+  try {
+    await assertPublicHttpUrl(url);
+  } catch {
+    throw new Error("Website URL must be a public http(s) address");
+  }
   const res = await fetch(`${FIRECRAWL_URL}/v1/scrape`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: "Bearer self-hosted" },

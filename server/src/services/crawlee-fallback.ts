@@ -14,6 +14,7 @@
 // ---------------------------------------------------------------------------
 
 import { logger } from "../middleware/logger.js";
+import { assertPublicHttpUrl, installBrowserSsrfGuard } from "../lib/ssrf-guard.js";
 
 const REQUEST_TIMEOUT_MS = 45_000;
 const MAX_MARKDOWN_BYTES = 50_000;
@@ -64,6 +65,15 @@ async function loadModules(): Promise<LoadedModules | null> {
 export async function crawleeScrape(url: string): Promise<string | null> {
   if (!crawleeFallbackEnabled()) return null;
 
+  // Public http(s) targets only; the page-level guard below covers redirects
+  // and sub-requests the browser makes after this check.
+  try {
+    await assertPublicHttpUrl(url);
+  } catch (err) {
+    logger.warn({ err, url }, "Crawlee fallback: URL refused by SSRF guard");
+    return null;
+  }
+
   const modules = await loadModules();
   if (!modules) return null;
 
@@ -82,6 +92,11 @@ export async function crawleeScrape(url: string): Promise<string | null> {
         args: ["--no-sandbox", "--disable-dev-shm-usage"],
       },
     },
+    preNavigationHooks: [
+      async ({ page }) => {
+        await installBrowserSsrfGuard(page);
+      },
+    ],
     async requestHandler({ page }) {
       await page.waitForLoadState("domcontentloaded", { timeout: REQUEST_TIMEOUT_MS });
       const html = await page.content();
