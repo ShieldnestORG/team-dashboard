@@ -1893,14 +1893,14 @@ export function pluginRoutes(
    * - 502 if the worker is unavailable or the RPC call fails
    */
   // ===========================================================================
-  // Extension bridge: unauthenticated tool execution for extension polling
+  // Extension bridge: tool execution for extension polling (board API key)
   // ===========================================================================
 
   /**
    * POST /api/plugins/:pluginId/ext/:toolName
    *
-   * Execute a plugin tool WITHOUT board authentication.
-   * This route is specifically for browser extensions that can't carry session cookies.
+   * Execute a plugin tool for browser extensions that can't carry session
+   * cookies: the caller must present a board API key as a bearer token.
    * Only works for plugins that declare the `webhooks.receive` capability (i.e., they
    * expect external callers). The tool result is returned directly.
    */
@@ -1914,6 +1914,13 @@ export function pluginRoutes(
 
   router.post("/plugins/:pluginId/ext/:toolName", async (req, res) => {
     res.set("Access-Control-Allow-Origin", "*");
+
+    // Callers present a board API key as a bearer token (extensions carry no
+    // session cookie). CORS stays open so a browser can read the 401.
+    if (req.actor.type !== "board") {
+      res.status(401).json({ error: "authentication required" });
+      return;
+    }
 
     if (!toolDeps) {
       res.status(501).json({ error: "Tool dispatch not enabled" });
@@ -1966,6 +1973,13 @@ export function pluginRoutes(
 
   router.get("/plugins/:pluginId/ext/:toolName", async (req, res) => {
     res.set("Access-Control-Allow-Origin", "*");
+
+    // Callers present a board API key as a bearer token (extensions carry no
+    // session cookie). CORS stays open so a browser can read the 401.
+    if (req.actor.type !== "board") {
+      res.status(401).json({ error: "authentication required" });
+      return;
+    }
 
     if (!toolDeps) {
       res.status(501).json({ error: "Tool dispatch not enabled" });

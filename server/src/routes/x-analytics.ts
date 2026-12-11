@@ -3,6 +3,7 @@ import { sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { getRateLimitStatus } from "../services/x-api/index.js";
 import { logger } from "../middleware/logger.js";
+import { requireBoardCompanyActor } from "../middleware/require-actor.js";
 
 // ---------------------------------------------------------------------------
 // Company ID from env
@@ -16,6 +17,17 @@ const COMPANY_ID = process.env.TEAM_DASHBOARD_COMPANY_ID || "";
 
 export function xAnalyticsRoutes(db: Db) {
   const router = Router();
+
+  // Board-only, except GET /recent-posts: the Discord plugin polls it with no
+  // credentials, and it returns only already-published post text and counts.
+  const boardGuard = requireBoardCompanyActor(COMPANY_ID);
+  router.use((req, res, next) => {
+    if (req.method === "GET" && req.path === "/recent-posts") {
+      next();
+      return;
+    }
+    boardGuard(req, res, next);
+  });
 
   // ── Rate Limits ──────────────────────────────────────────────────────────
   router.get("/rate-limits", (_req, res) => {

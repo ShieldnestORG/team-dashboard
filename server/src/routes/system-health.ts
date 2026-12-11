@@ -10,9 +10,13 @@ import { getServiceStatuses, getSystemMetrics, INFRA_COSTS, getSslCertStatuses }
 import { getOllamaUsageStats } from "../services/ollama-client.js";
 import { getAnthropicUsageStats } from "../services/anthropic-client.js";
 import { API_REGISTRY, getTotalEndpointCount, type ApiRouteGroup } from "../services/api-registry.js";
+import { requireBoardActor } from "../middleware/require-actor.js";
 
 export function systemHealthRoutes(db: Db) {
   const router = Router();
+
+  // Dashboard-only (System Health + API Routes pages).
+  router.use(requireBoardActor());
 
   // GET /api/system-health/overview
   router.get("/overview", async (_req, res) => {
@@ -189,8 +193,11 @@ export function systemHealthRoutes(db: Db) {
     try {
       const resp = await fetch(url, { signal: AbortSignal.timeout(5_000) });
       const latencyMs = Date.now() - start;
+      // The ping is anonymous loopback: a non-public group that answers 401/403
+      // is mounted and enforcing auth, which is "up", not "degraded".
+      const authEnforced = group.authType !== "public" && (resp.status === 401 || resp.status === 403);
       const result = {
-        status: resp.ok ? "up" as const : "degraded" as const,
+        status: resp.ok || authEnforced ? "up" as const : "degraded" as const,
         latencyMs,
         checkedAt: new Date().toISOString(),
       };

@@ -321,10 +321,10 @@ export async function createApp(
 
   // Mount API routes
   const api = Router();
-  // Cities routes are operational triggers (collect, refresh, pitch) — not board mutations.
-  // Mount before boardMutationGuard so they aren't blocked by the CSRF origin check.
-  api.use("/cities", citiesRoutes(db));
   api.use(boardMutationGuard());
+  // Board-only (guarded inside the router); mounted after the board mutation
+  // guard so session-cookie writes get the trusted-origin check.
+  api.use("/cities", citiesRoutes(db));
   api.use(
     "/health",
     healthRoutes(db, {
