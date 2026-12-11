@@ -2,7 +2,8 @@
 // responses (logger.ts customProps and the error-handler's error context), and
 // the URL and headers of every request (logger.ts serializers). Some of it
 // carries credentials, so values under credential-like keys are replaced
-// before anything is logged.
+// before anything is logged. Headers go the other way: only the names in
+// LOGGED_HEADERS keep their value, every other header is logged as redacted.
 //
 // A key is compared lowercased, with "-" and "_" removed. It is sensitive if
 // it is one of SENSITIVE_KEYS, ends with one of SENSITIVE_SUFFIXES (so
@@ -52,12 +53,15 @@ export function redactSensitiveFields(value: unknown): unknown {
 
 /**
  * Return `url` with the value of every sensitive query-string key replaced by
- * "[redacted]". The path and all other parameters are kept as sent.
+ * "[redacted]". When the matched route's `params` are given, a path segment
+ * holding the value of a sensitive param (for example `/invites/:token`) is
+ * replaced too. Everything else is kept as sent.
  */
-export function redactUrl<T extends string | undefined>(url: T): T {
+export function redactUrl<T extends string | undefined>(url: T, params?: unknown): T {
   if (!url) return url;
   const start = url.indexOf("?");
-  if (start === -1) return url;
+  const path = redactPathParams(start === -1 ? url : url.slice(0, start), params);
+  if (start === -1) return path as T;
   const pairs = url
     .slice(start + 1)
     .split("&")
@@ -74,5 +78,56 @@ export function redactUrl<T extends string | undefined>(url: T): T {
       key = key.replace(/\[.*$/, "");
       return isSensitiveKey(key) ? `${rawKey}=${REDACTED_VALUE}` : pair;
     });
-  return `${url.slice(0, start)}?${pairs.join("&")}` as T;
+  return `${path}?${pairs.join("&")}` as T;
+}
+
+function redactPathParams(path: string, params: unknown): string {
+  if (!isPlainObject(params)) return path;
+  const secrets = new Set<string>();
+  for (const [name, value] of Object.entries(params)) {
+    if (typeof value === "string" && value !== "" && isSensitiveKey(name)) {
+      secrets.add(value);
+      secrets.add(encodeURIComponent(value));
+    }
+  }
+  if (secrets.size === 0) return path;
+  return path
+    .split("/")
+    .map((segment) => (secrets.has(segment) ? REDACTED_VALUE : segment))
+    .join("/");
+}
+
+// Request and response headers whose values are logged as sent.
+const LOGGED_HEADERS = new Set([
+  "accept",
+  "accept-encoding",
+  "accept-language",
+  "cache-control",
+  "connection",
+  "content-encoding",
+  "content-length",
+  "content-type",
+  "date",
+  "etag",
+  "host",
+  "origin",
+  "referer",
+  "transfer-encoding",
+  "user-agent",
+  "vary",
+  "x-forwarded-for",
+  "x-forwarded-host",
+  "x-forwarded-proto",
+  "x-real-ip",
+  "x-request-id",
+]);
+
+/** Return a copy of `headers` with every value outside LOGGED_HEADERS redacted. */
+export function redactHeaders(headers: unknown): unknown {
+  if (!isPlainObject(headers)) return headers;
+  const copy: Record<string, unknown> = {};
+  for (const [name, value] of Object.entries(headers)) {
+    copy[name] = LOGGED_HEADERS.has(name.toLowerCase()) ? value : REDACTED_VALUE;
+  }
+  return copy;
 }

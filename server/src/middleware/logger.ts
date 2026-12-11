@@ -5,7 +5,7 @@ import pino from "pino";
 import { pinoHttp, type Options } from "pino-http";
 import { readConfigFile } from "../config-file.js";
 import { resolveDefaultLogsDir, resolveHomeAwarePath } from "../home-paths.js";
-import { redactSensitiveFields, redactUrl } from "./redact-sensitive-fields.js";
+import { redactHeaders, redactSensitiveFields, redactUrl } from "./redact-sensitive-fields.js";
 
 function resolveServerLogDir(): string {
   const envOverride = process.env.PAPERCLIP_LOG_DIR?.trim();
@@ -115,24 +115,27 @@ export const httpLogOptions = {
     return "info";
   },
   customSuccessMessage(req, res) {
-    return `${req.method} ${redactUrl(req.url)} ${res.statusCode}`;
+    return `${req.method} ${redactUrl(req.url, (req as any).params)} ${res.statusCode}`;
   },
   customErrorMessage(req, res, err) {
     const ctx = (res as any).__errorContext;
     const errMsg = ctx?.error?.message || err?.message || (res as any).err?.message || "unknown error";
-    return `${req.method} ${redactUrl(req.url)} ${res.statusCode} — ${errMsg}`;
+    return `${req.method} ${redactUrl(req.url, (req as any).params)} ${res.statusCode} — ${errMsg}`;
   },
   customProps: httpLogCustomProps,
-  // pino-http hands these the standard serialized req/res objects.
+  // pino-http hands these the standard serialized req/res objects. The req is
+  // serialized when the request arrives, before routing, so its route params
+  // are not known yet and a secret in the path (/invites/:token) could not be
+  // found. Its url is therefore left out; the log message carries the URL,
+  // redacted once the route is known.
   serializers: {
-    req: (req) => ({
+    req: ({ url: _url, ...req }) => ({
       ...req,
-      url: redactUrl(req.url),
       query: redactSensitiveFields(req.query),
       params: redactSensitiveFields(req.params),
-      headers: redactSensitiveFields(req.headers),
+      headers: redactHeaders(req.headers),
     }),
-    res: (res) => ({ ...res, headers: redactSensitiveFields(res.headers) }),
+    res: (res) => ({ ...res, headers: redactHeaders(res.headers) }),
   },
 } satisfies Options;
 

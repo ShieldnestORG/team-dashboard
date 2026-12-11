@@ -123,7 +123,7 @@ describe("request log redaction of queries, params, URLs and headers", () => {
   it("redacts sensitive query and route params from logged props and the error context", () => {
     const req = {
       ...makeReq(undefined),
-      originalUrl: "/api/portal/auth?token=q-should-not-log&page=2",
+      originalUrl: "/api/sharers/p-should-not-log/7?token=q-should-not-log&page=2",
       query: { token: "q-should-not-log", page: "2" },
       params: { code: "p-should-not-log", id: "7" },
     } as unknown as Request;
@@ -137,7 +137,7 @@ describe("request log redaction of queries, params, URLs and headers", () => {
     const logged = JSON.stringify({ ctx: res.__errorContext, props: logProps(req, res) });
     expect(logged).not.toContain("q-should-not-log");
     expect(logged).not.toContain("p-should-not-log");
-    expect(res.__errorContext.url).toBe("/api/portal/auth?token=[redacted]&page=2");
+    expect(res.__errorContext.url).toBe("/api/sharers/[redacted]/7?token=[redacted]&page=2");
     expect(req.query).toEqual({ token: "q-should-not-log", page: "2" });
   });
 
@@ -182,21 +182,28 @@ describe("request log redaction of queries, params, URLs and headers", () => {
     app.get("/api/portal/missing", (_req, res) => {
       res.status(404).json({ error: "not found" });
     });
+    app.get("/api/invites/:token/onboarding", (_req, res) => {
+      res.status(200).send("ok");
+    });
 
     for (const path of [
       "/api/portal/auth?token=url-should-not-log&next=%2Fhome",
       "/api/portal/missing?token=url2-should-not-log",
+      "/api/invites/path-should-not-log/onboarding",
     ]) {
       await request(local.via(app))
         .get(path)
         .set("Cookie", "sess=cookie-should-not-log")
-        .set("Authorization", "Bearer auth-should-not-log");
+        .set("Authorization", "Bearer auth-should-not-log")
+        .set("X-Intel-Key", "intel-should-not-log")
+        .set("Stripe-Signature", "sig-should-not-log")
+        .set("X-Request-Id", "req-1");
     }
-    for (let i = 0; i < 50 && lines.length < 2; i++) {
+    for (let i = 0; i < 50 && lines.length < 3; i++) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
 
-    expect(lines).toHaveLength(2);
+    expect(lines).toHaveLength(3);
     const logged = lines.join("");
     for (const value of [
       "url-should-not-log",
@@ -204,14 +211,25 @@ describe("request log redaction of queries, params, URLs and headers", () => {
       "cookie-should-not-log",
       "auth-should-not-log",
       "set-should-not-log",
+      "intel-should-not-log",
+      "sig-should-not-log",
+      "path-should-not-log",
     ]) {
       expect(logged).not.toContain(value);
     }
     const first = JSON.parse(lines[0]!);
     expect(first.msg).toBe("GET /api/portal/auth?token=[redacted]&next=%2Fhome 200");
-    expect(first.req.url).toBe("/api/portal/auth?token=[redacted]&next=%2Fhome");
+    // The serialized req is taken before routing, so it carries no url.
+    expect(first.req.url).toBeUndefined();
     expect(first.req.headers.cookie).toBe("[redacted]");
     expect(first.req.headers.authorization).toBe("[redacted]");
     expect(first.res.headers["set-cookie"]).toBe("[redacted]");
+    // Ordinary headers stay readable.
+    expect(first.req.headers["x-request-id"]).toBe("req-1");
+    expect(first.req.headers.host).toMatch(/^127\.0\.0\.1:/);
+    expect(first.res.headers["content-type"]).toMatch(/^text\/html/);
+    const third = JSON.parse(lines[2]!);
+    expect(third.msg).toBe("GET /api/invites/[redacted]/onboarding 200");
+    expect(third.req.url).toBeUndefined();
   });
 });

@@ -21,7 +21,7 @@ function attachErrorContext(
   (res as any).__errorContext = {
     error: payload,
     method: req.method,
-    url: redactUrl(req.originalUrl),
+    url: redactUrl(req.originalUrl, req.params),
     reqBody: redactSensitiveFields(req.body),
     reqParams: redactSensitiveFields(req.params),
     reqQuery: redactSensitiveFields(req.query),
