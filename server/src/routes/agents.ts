@@ -418,6 +418,13 @@ export function agentRoutes(db: Db) {
     return ensureGatewayDeviceKey(adapterType, next);
   }
 
+  /** A pending hire's adapter config is the requesting agent's choice until the board approves it. */
+  function assertAgentNotOnPendingHire(req: Request, agent: { status: string }) {
+    if (req.actor.type === "agent" && agent.status === "pending_approval") {
+      throw forbidden("Agents cannot run adapter skill code for a hire that is waiting for board approval");
+    }
+  }
+
   async function assertAdapterConfigConstraints(
     companyId: string,
     adapterType: string | null | undefined,
@@ -740,6 +747,7 @@ export function agentRoutes(db: Db) {
       return;
     }
     await assertCanReadConfigurations(req, agent.companyId);
+    assertAgentNotOnPendingHire(req, agent);
 
     const adapter = findServerAdapter(agent.adapterType);
     if (!adapter?.listSkills) {
@@ -783,6 +791,7 @@ export function agentRoutes(db: Db) {
         return;
       }
       await assertCanUpdateAgent(req, agent);
+      assertAgentNotOnPendingHire(req, agent);
 
       const requestedSkills = Array.from(
         new Set(

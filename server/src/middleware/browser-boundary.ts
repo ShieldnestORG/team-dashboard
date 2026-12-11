@@ -8,9 +8,9 @@ import type { RequestHandler } from "express";
 
 /** Deployed front ends: our Vercel deployments and coherencedaddy.com hosts. */
 const DEPLOYED_ORIGINS: Array<string | RegExp> = [
-  // Our own Vercel deployments only: the production alias and the team's preview URLs.
+  // Exact Vercel hosts only: anyone can create a vercel.app hostname that fits a pattern,
+  // so preview URLs are not trusted.
   "https://team-dashboard-cyan.vercel.app",
-  /^https:\/\/[a-z0-9-]+-shieldnestorg\.vercel\.app$/,
   /^https:\/\/([a-z0-9-]+\.)+coherencedaddy\.com$/,
   "https://coherencedaddy.com",
 ];

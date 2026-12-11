@@ -377,6 +377,20 @@ describe("agent host-config and key authz routes", () => {
       expect(mockEnsureOpenCodeModel).toHaveBeenCalled();
     });
 
+    it("refuses an agent listing skills of a pending hire", async () => {
+      mockAgentService.getById.mockResolvedValue({ ...creator, status: "pending_approval" });
+      const res = await request(local.via(createApp(selfAgent))).get(`/api/agents/${agentId}/skills`);
+      expect(res.status).toBe(403);
+    });
+
+    it("refuses an agent syncing skills of a pending hire", async () => {
+      mockAgentService.getById.mockResolvedValue({ ...creator, status: "pending_approval" });
+      const res = await request(local.via(createApp(selfAgent)))
+        .post(`/api/agents/${agentId}/skills/sync`)
+        .send({ desiredSkills: [] });
+      expect(res.status).toBe(403);
+    });
+
     it("keeps a board hire immediate when the company does not require approval", async () => {
       const res = await request(local.via(createApp(admin)))
         .post(`/api/companies/${companyId}/agent-hires`)

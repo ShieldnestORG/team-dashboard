@@ -150,7 +150,7 @@ Push to master — Vercel auto-deploys.
 | `DATABASE_URL` | VPS `.env.production` | Neon connection string |
 | `BETTER_AUTH_SECRET` | VPS `.env.production` | Auth JWT signing key |
 | `PAPERCLIP_PUBLIC_URL` | VPS `.env.production` | Must be the Vercel frontend URL |
-| `BETTER_AUTH_TRUSTED_ORIGINS` | VPS `.env.production` | Vercel domain for CORS |
+| `BETTER_AUTH_TRUSTED_ORIGINS` | VPS `.env.production` | Extra sign-in origins for better-auth (CORS list lives in `server/src/middleware/browser-boundary.ts`) |
 | `ANTHROPIC_API_KEY` | VPS `.env.production` | For Claude adapter |
 | `SITE_METRICS_KEY` | VPS `.env.production` | Shared secret for external site metrics ingestion |
 | `SMTP_HOST` | VPS `.env.production` | SMTP server hostname for alert emails |
