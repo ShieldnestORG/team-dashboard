@@ -37,7 +37,10 @@ vi.mock("node:dns/promises", () => ({
 
 // Crawler construction record: how many crawlers were built, and the
 // preNavigationHooks each one was given.
-const constructed: Array<{ preNavigationHooks?: Array<(ctx: { page: unknown }) => Promise<void>> }> = [];
+const constructed: Array<{
+  preNavigationHooks?: Array<(ctx: { page: unknown }) => Promise<void>>;
+  launchContext?: { launchOptions?: Record<string, unknown> };
+}> = [];
 
 vi.mock("crawlee", () => {
   class FakePlaywrightCrawler {
@@ -60,8 +63,9 @@ vi.mock("crawlee", () => {
       }) => Promise<void>;
       failedRequestHandler?: (ctx: { error: Error; request: { url: string } }) => void;
       preNavigationHooks?: Array<(ctx: { page: unknown }) => Promise<void>>;
+      launchContext?: { launchOptions?: Record<string, unknown> };
     }) {
-      constructed.push({ preNavigationHooks: opts.preNavigationHooks });
+      constructed.push({ preNavigationHooks: opts.preNavigationHooks, launchContext: opts.launchContext });
       this.requestHandler = opts.requestHandler;
       this.failedRequestHandler = opts.failedRequestHandler;
     }
@@ -259,11 +263,11 @@ describe("audit-deep service", () => {
     expect(result.subPages).toEqual([]);
   });
   it.each([
-    "http://127.0.0.1:3100/",
-    "http://100.67.128.51:8080/",
+    "http://127.0.0.1:8080/",
+    "http://100.100.100.100:8080/",
     "http://169.254.169.254/latest/meta-data/",
-    "http://[::ffff:127.0.0.1]:3100/",
-    "file:///opt/team-dashboard/.env.production",
+    "http://[::ffff:127.0.0.1]:8080/",
+    "file:///etc/app/secrets.env",
     "data:text/html,<h1>x</h1>",
   ])("refuses %s: structured failure, no crawler is started", async (target) => {
     process.env.AUDIT_DEEP_ENABLED = "true";
@@ -303,7 +307,14 @@ describe("audit-deep service", () => {
     const hooks = constructed[0]!.preNavigationHooks ?? [];
     expect(hooks.length).toBe(1);
     const routeCalls: string[] = [];
-    await hooks[0]!({ page: { route: async (pattern: string) => void routeCalls.push(pattern) } });
+    const wsCalls: string[] = [];
+    const context = {
+      route: async (pattern: string) => void routeCalls.push(pattern),
+      routeWebSocket: async (pattern: RegExp) => void wsCalls.push(String(pattern)),
+    };
+    await hooks[0]!({ page: { context: () => context } });
     expect(routeCalls).toEqual(["**/*"]);
+    expect(wsCalls.length).toBe(1);
+    expect(constructed[0]!.launchContext?.launchOptions?.serviceWorkers).toBe("block");
   });
 });

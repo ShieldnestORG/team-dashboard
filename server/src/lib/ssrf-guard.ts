@@ -13,14 +13,18 @@
  *   - open redirects into any of the above — `safeFetch` uses redirect:"manual"
  *     and re-validates each Location before following.
  *
- * NOTE: this re-validates at check time; it does not pin the socket to the
- * validated IP, so a rebind between the DNS check and the actual connect is
- * still theoretically possible. For our threat model (advisory audits, not a
- * proxy) re-validation on every hop is the pragmatic mitigation.
+ * DNS rebinding: `assertPublicHttpUrl` alone re-validates at check time, and a
+ * plain `fetch` would resolve the name again at connect time. `safeFetch`
+ * therefore also sends every hop through an undici Agent whose `connect.lookup`
+ * resolves the host itself, rejects any private/reserved address, and hands the
+ * socket ONLY validated addresses - so the address that is connected to is the
+ * address that was checked. (IP-literal hosts never reach the lookup; they are
+ * classified directly by `assertPublicHttpUrl`.)
  */
 
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
+import { Agent } from "undici";
 
 export class SsrfError extends Error {
   constructor(message: string) {
@@ -169,31 +173,106 @@ export async function assertPublicHttpUrl(url: string): Promise<void> {
   }
 }
 
+type LookupCallback = (
+  err: Error | null,
+  address?: string | Array<{ address: string; family: number }>,
+  family?: number,
+) => void;
+
+/**
+ * `connect.lookup` for the pinned Agent (net.connect lookup signature). Resolves
+ * all records, fails if ANY is disallowed, otherwise returns only those
+ * addresses. Honours `options.all` (Node's happy-eyeballs connect asks for it).
+ */
+export function guardedLookup(
+  hostname: string,
+  options: { all?: boolean } | undefined,
+  callback: LookupCallback,
+): void {
+  lookup(hostname, { all: true }).then(
+    (addresses) => {
+      if (addresses.length === 0) {
+        callback(new SsrfError(`No DNS records for host: ${hostname}`));
+        return;
+      }
+      for (const { address } of addresses) {
+        if (isBlockedIp(address)) {
+          callback(new SsrfError(`Host ${hostname} resolves to a private/reserved address`));
+          return;
+        }
+      }
+      if (options?.all) {
+        callback(null, addresses.map((a) => ({ address: a.address, family: a.family })));
+      } else {
+        callback(null, addresses[0]!.address, addresses[0]!.family);
+      }
+    },
+    (err: unknown) => callback(err instanceof Error ? err : new Error(String(err))),
+  );
+}
+
+let pinnedAgent: Agent | undefined;
+function getPinnedAgent(): Agent {
+  pinnedAgent ??= new Agent({ connect: { lookup: guardedLookup as never } });
+  return pinnedAgent;
+}
+
+async function fetchFollowingRedirects(
+  url: string,
+  init: RequestInit,
+  maxRedirects: number,
+): Promise<{ res: Response; finalUrl: string }> {
+  let current = url;
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    await assertPublicHttpUrl(current);
+    // `dispatcher` pins the connection to the validated address (see header note).
+    const res = await fetch(current, {
+      ...init,
+      redirect: "manual",
+      dispatcher: getPinnedAgent(),
+    } as RequestInit);
+    // 3xx with a Location header → validate the target and follow one more hop.
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get("location");
+      if (!location) return { res, finalUrl: current }; // no target to follow
+      await res.body?.cancel().catch(() => {});
+      current = new URL(location, current).toString();
+      continue;
+    }
+    return { res, finalUrl: current };
+  }
+  throw new SsrfError(`Too many redirects (>${maxRedirects}) for URL: ${url}`);
+}
+
 /**
  * SSRF-safe `fetch`. Validates the initial URL, then follows redirects manually,
  * re-validating each `Location` through `assertPublicHttpUrl` before the next hop.
  * Throws `SsrfError` on any violation. Passes `init` through unchanged except that
- * `redirect` is forced to `"manual"`.
+ * `redirect` is forced to `"manual"` and the connection is pinned (`dispatcher`).
  */
 export async function safeFetch(
   url: string,
   init: RequestInit = {},
   maxRedirects = 5,
 ): Promise<Response> {
-  let current = url;
-  for (let hop = 0; hop <= maxRedirects; hop++) {
-    await assertPublicHttpUrl(current);
-    const res = await fetch(current, { ...init, redirect: "manual" });
-    // 3xx with a Location header → validate the target and follow one more hop.
-    if (res.status >= 300 && res.status < 400) {
-      const location = res.headers.get("location");
-      if (!location) return res; // no target to follow — hand the redirect back
-      current = new URL(location, current).toString();
-      continue;
-    }
-    return res;
-  }
-  throw new SsrfError(`Too many redirects (>${maxRedirects}) for URL: ${url}`);
+  return (await fetchFollowingRedirects(url, init, maxRedirects)).res;
+}
+
+/**
+ * Resolves the redirect chain of `url` with the guarded fetch and returns the
+ * final, validated URL. For handing a URL to a third-party fetcher (e.g. a
+ * scraping service) that would otherwise follow redirects on its own host.
+ * BEST EFFORT: the third party makes its own request afterwards, so a server
+ * that answers differently the second time is not covered.
+ */
+export async function resolvePublicRedirects(
+  url: string,
+  init: RequestInit = {},
+  maxRedirects = 5,
+): Promise<string> {
+  const { res, finalUrl } = await fetchFollowingRedirects(url, init, maxRedirects);
+  await res.body?.cancel().catch(() => {});
+  return finalUrl;
 }
 
 // --- Headless-browser requests --------------------------------------------------
@@ -207,7 +286,7 @@ export async function safeFetch(
 // validates every redirect hop through `assertPublicHttpUrl`, and fulfils the
 // page with the final response. Requests that fail the check are aborted.
 //
-// Not covered: WebSocket connections (Playwright's `route` does not see them).
+// WebSockets are not seen by `route`, so `routeWebSocket` closes every one.
 
 const MAX_BROWSER_REDIRECTS = 5;
 
@@ -244,18 +323,68 @@ interface BrowserRoute {
   abort(errorCode?: string): Promise<unknown>;
 }
 
-/** The slice of a Playwright `Page` that the guard needs. */
-export interface RoutablePage {
+/** The slice of a Playwright `BrowserContext` that the guard needs. */
+interface RoutableContext {
   route(url: string, handler: (route: BrowserRoute) => unknown): Promise<unknown>;
+  routeWebSocket(
+    url: RegExp,
+    handler: (ws: { close(): Promise<unknown> | void }) => unknown,
+  ): Promise<unknown>;
+  close(): Promise<unknown>;
 }
 
+/** The slice of a Playwright `Page` that the guard needs. */
+export interface RoutablePage {
+  context(): RoutableContext;
+}
+
+/**
+ * Context options every guarded crawler must launch with: service workers would
+ * answer requests from inside the page and bypass `context.route`.
+ */
+export const GUARDED_BROWSER_CONTEXT_OPTIONS = { serviceWorkers: "block" as const };
+
+// One install promise per context. An entry exists only while the install is in
+// flight or has SUCCEEDED; a failed install is removed so it is retried (never
+// silently treated as guarded).
+const guardedContexts = new WeakMap<object, Promise<void>>();
+
+/**
+ * Guards the page's whole BrowserContext (so popups and new tabs it opens are
+ * covered too): every request goes through the redirect-validating route below
+ * and every WebSocket is closed. Idempotent per context, so it is safe to call
+ * from a crawler's per-request pre-navigation hook.
+ *
+ * Fails CLOSED: a context counts as guarded only after both installs succeeded.
+ * If either throws, the context is closed (nothing may navigate unguarded) and
+ * the error is rethrown to the caller, which must not proceed to navigate.
+ */
 export async function installBrowserSsrfGuard(page: RoutablePage): Promise<void> {
-  await page.route("**/*", async (route) => {
+  const context = page.context();
+  let installing = guardedContexts.get(context);
+  if (!installing) {
+    installing = installOnContext(context);
+    guardedContexts.set(context, installing);
+    installing.catch(() => guardedContexts.delete(context));
+  }
+  try {
+    await installing;
+  } catch (err) {
+    await context.close().catch(() => {});
+    throw err;
+  }
+}
+
+async function installOnContext(context: RoutableContext): Promise<void> {
+  await context.routeWebSocket(/.*/, async (ws) => {
+    await ws.close();
+  });
+  await context.route("**/*", async (route) => {
     try {
       let url = route.request().url();
       await assertBrowserRequestAllowed(url);
       if (!/^https?:/i.test(url)) {
-        await route.continue(); // data:/blob:/about: — no network involved
+        await route.continue(); // data:/blob:/about: - no network involved
         return;
       }
       let response = await route.fetch({ maxRedirects: 0 });

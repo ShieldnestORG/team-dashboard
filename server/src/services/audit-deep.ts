@@ -14,7 +14,11 @@
 // instead of throwing.
 // ---------------------------------------------------------------------------
 import { logger } from "../middleware/logger.js";
-import { assertPublicHttpUrl, installBrowserSsrfGuard } from "../lib/ssrf-guard.js";
+import {
+  GUARDED_BROWSER_CONTEXT_OPTIONS,
+  assertPublicHttpUrl,
+  installBrowserSsrfGuard,
+} from "../lib/ssrf-guard.js";
 
 const DEFAULT_TIMEOUT_MS = 45_000;
 const DEFAULT_MAX_LINKS = 0;
@@ -226,6 +230,7 @@ export async function runDeepAudit(
     launchContext: {
       launchOptions: {
         args: ["--no-sandbox", "--disable-dev-shm-usage"],
+        ...GUARDED_BROWSER_CONTEXT_OPTIONS,
       },
     },
     preNavigationHooks: [

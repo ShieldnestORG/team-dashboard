@@ -359,10 +359,10 @@ describe("outbound fetch guard", () => {
   });
 
   it.each([
-    ["loopback", "http://127.0.0.1:3100"],
-    ["tailnet address", "http://100.67.128.51:8080"],
+    ["loopback", "http://127.0.0.1:8080"],
+    ["tailnet address", "http://100.100.100.100:8080"],
     ["link-local metadata address", "http://169.254.169.254"],
-    ["IPv4-mapped IPv6 loopback", "http://[::ffff:127.0.0.1]:3100"],
+    ["IPv4-mapped IPv6 loopback", "http://[::ffff:127.0.0.1]:8080"],
   ])("refuses a %s as the site and fetches nothing", async (_label, domain) => {
     install(() => new Response("SECRET", { status: 200 }));
     const { captured, db } = freshJob("g1");
@@ -386,14 +386,14 @@ describe("outbound fetch guard", () => {
     ["data: sitemap", "data:application/xml,<urlset><url><loc>https://x.com/a</loc></url></urlset>"],
     [
       "data: sitemap listing internal pages",
-      "data:application/xml,<urlset><url><loc>http://100.67.128.51:8080/docs</loc></url></urlset>",
+      "data:application/xml,<urlset><url><loc>http://100.100.100.100:8080/docs</loc></url></urlset>",
     ],
     [
       "percent-encoded data: sitemap",
-      "data:application/xml,%3Curlset%3E%3Curl%3E%3Cloc%3Ehttp%3A%2F%2F127.0.0.1%3A3100%2F%3C%2Floc%3E%3C%2Furl%3E%3C%2Furlset%3E",
+      "data:application/xml,%3Curlset%3E%3Curl%3E%3Cloc%3Ehttp%3A%2F%2F127.0.0.1%3A8080%2F%3C%2Floc%3E%3C%2Furl%3E%3C%2Furlset%3E",
     ],
     ["base64 data: sitemap", "data:application/xml;base64,PHVybHNldD48L3VybHNldD4="],
-    ["file: sitemap", "file:///opt/team-dashboard/.env.production"],
+    ["file: sitemap", "file:///etc/app/secrets.env"],
     ["metadata URL as sitemap", "http://169.254.169.254/latest/meta-data/"],
   ])("refuses a %s: no job is queued and nothing is fetched", async (_label, sitemapUrl) => {
     install(() => new Response("SECRET", { status: 200 }));
@@ -406,8 +406,8 @@ describe("outbound fetch guard", () => {
 
   it("refuses a data:/file: sitemap hint inside runJob too", async () => {
     for (const hint of [
-      "data:application/xml,<urlset><url><loc>http://100.67.128.51:8080/docs</loc></url></urlset>",
-      "file:///opt/team-dashboard/.env.production",
+      "data:application/xml,<urlset><url><loc>http://100.100.100.100:8080/docs</loc></url></urlset>",
+      "file:///etc/app/secrets.env",
     ]) {
       install(() => new Response("SECRET", { status: 200 }));
       const { captured, db } = freshJob("g3");
@@ -422,7 +422,7 @@ describe("outbound fetch guard", () => {
     for (const u of [
       "data:application/xml,<urlset></urlset>",
       "file:///etc/passwd",
-      "http://127.0.0.1:3100/sitemap.xml",
+      "http://127.0.0.1:8080/sitemap.xml",
       "http://169.254.169.254/latest/meta-data/",
     ]) {
       expect(await collectUrlsFromSitemap(u, 100)).toEqual([]);
@@ -433,10 +433,10 @@ describe("outbound fetch guard", () => {
   it("skips internal page URLs listed in a public sitemap, keeps the public ones", async () => {
     const sitemap = `<urlset>
       <url><loc>https://public.test/</loc></url>
-      <url><loc>http://100.67.128.51:8080/docs</loc></url>
-      <url><loc>http://127.0.0.1:3100/api/health</loc></url>
+      <url><loc>http://100.100.100.100:8080/docs</loc></url>
+      <url><loc>http://127.0.0.1:8080/api/health</loc></url>
       <url><loc>http://169.254.169.254/latest/meta-data/</loc></url>
-      <url><loc>file:///opt/team-dashboard/.env.production</loc></url>
+      <url><loc>file:///etc/app/secrets.env</loc></url>
     </urlset>`;
     install((u, init) => {
       if (u === "https://public.test/sitemap.xml") return new Response(sitemap, { status: 200 });
@@ -453,14 +453,14 @@ describe("outbound fetch guard", () => {
     await runJob(db, "g4", "https://public.test", undefined, 500);
     expect(captured.jobs[0].status).toBe("complete");
     expect(captured.outputs[0].pageCount).toBe(1);
-    expect(captured.outputs[0].llmsTxt).not.toMatch(/100\.67|127\.0\.0\.1|169\.254|file:/);
+    expect(captured.outputs[0].llmsTxt).not.toMatch(/100\.100|127\.0\.0\.1|169\.254|file:/);
     expect(requested().filter((u) => !u.startsWith("https://public.test/"))).toEqual([]);
   });
 
   it("refuses a public sitemap that redirects to loopback", async () => {
     install((u) => {
       if (u === "https://public.test/sitemap.xml") {
-        return new Response(null, { status: 302, headers: { location: "http://127.0.0.1:3100/secret" } });
+        return new Response(null, { status: 302, headers: { location: "http://127.0.0.1:8080/secret" } });
       }
       return new Response("", { status: 404 });
     });
@@ -479,7 +479,7 @@ describe("outbound fetch guard", () => {
       if (u === "https://public.test/sitemap.xml") return new Response(sitemap, { status: 200 });
       if (init?.method === "HEAD") return new Response("", { status: u.endsWith("/sitemap.xml") ? 200 : 404 });
       if (u === "https://public.test/hop") {
-        return new Response(null, { status: 302, headers: { location: "http://100.67.128.51:8080/internal" } });
+        return new Response(null, { status: 302, headers: { location: "http://100.100.100.100:8080/internal" } });
       }
       if (u === "https://public.test/good") {
         return new Response("<html><head><title>Good</title></head><body></body></html>", {
@@ -493,7 +493,7 @@ describe("outbound fetch guard", () => {
     await runJob(db, "g6", "https://public.test", undefined, 500);
     expect(captured.jobs[0].status).toBe("complete");
     expect(captured.outputs[0].pageCount).toBe(1);
-    expect(requested().filter((u) => u.includes("100.67"))).toEqual([]);
+    expect(requested().filter((u) => u.includes("100.100"))).toEqual([]);
   });
 
   it("still fetches an ordinary public site, following a public redirect", async () => {

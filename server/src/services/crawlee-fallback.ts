@@ -14,7 +14,11 @@
 // ---------------------------------------------------------------------------
 
 import { logger } from "../middleware/logger.js";
-import { assertPublicHttpUrl, installBrowserSsrfGuard } from "../lib/ssrf-guard.js";
+import {
+  GUARDED_BROWSER_CONTEXT_OPTIONS,
+  assertPublicHttpUrl,
+  installBrowserSsrfGuard,
+} from "../lib/ssrf-guard.js";
 
 const REQUEST_TIMEOUT_MS = 45_000;
 const MAX_MARKDOWN_BYTES = 50_000;
@@ -90,6 +94,7 @@ export async function crawleeScrape(url: string): Promise<string | null> {
     launchContext: {
       launchOptions: {
         args: ["--no-sandbox", "--disable-dev-shm-usage"],
+        ...GUARDED_BROWSER_CONTEXT_OPTIONS,
       },
     },
     preNavigationHooks: [
