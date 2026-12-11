@@ -1,8 +1,13 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { NextFunction, Request, Response } from "express";
+import { Writable } from "node:stream";
+import express, { type NextFunction, type Request, type Response } from "express";
+import pino from "pino";
+import { pinoHttp } from "pino-http";
+import request from "supertest";
 import { describe, expect, it, vi } from "vitest";
 import { errorHandler } from "../middleware/error-handler.js";
-import { httpLogCustomProps } from "../middleware/logger.js";
+import { httpLogCustomProps, httpLogOptions } from "../middleware/logger.js";
+import { useLocalServer } from "./helpers/supertest-server.js";
 
 const PASSWORD = "pw-should-not-log";
 
@@ -109,5 +114,104 @@ describe("request log redaction", () => {
       secret: "[redacted]",
     });
     expect(req.body).toEqual(original);
+  });
+});
+
+describe("request log redaction of queries, params, URLs and headers", () => {
+  const local = useLocalServer();
+
+  it("redacts sensitive query and route params from logged props and the error context", () => {
+    const req = {
+      ...makeReq(undefined),
+      originalUrl: "/api/portal/auth?token=q-should-not-log&page=2",
+      query: { token: "q-should-not-log", page: "2" },
+      params: { code: "p-should-not-log", id: "7" },
+    } as unknown as Request;
+
+    const plain = logProps(req, makeRes(404));
+    expect(plain.reqQuery).toEqual({ token: "[redacted]", page: "2" });
+    expect(plain.reqParams).toEqual({ code: "[redacted]", id: "7" });
+
+    const res = makeRes(500) as any;
+    errorHandler(new Error("boom"), req, res, vi.fn() as unknown as NextFunction);
+    const logged = JSON.stringify({ ctx: res.__errorContext, props: logProps(req, res) });
+    expect(logged).not.toContain("q-should-not-log");
+    expect(logged).not.toContain("p-should-not-log");
+    expect(res.__errorContext.url).toBe("/api/portal/auth?token=[redacted]&page=2");
+    expect(req.query).toEqual({ token: "q-should-not-log", page: "2" });
+  });
+
+  it("covers common credential key spellings and keeps ordinary fields", () => {
+    const props = logProps(
+      makeReq({
+        access_token: "a-should-not-log",
+        refreshToken: "r-should-not-log",
+        client_secret: "c-should-not-log",
+        "x-api-key": "x-should-not-log",
+        passwordConfirm: "pc-should-not-log",
+        maxTokens: 512,
+        tokenCount: 3,
+      }),
+      makeRes(400),
+    );
+    expect(props.reqBody).toEqual({
+      access_token: "[redacted]",
+      refreshToken: "[redacted]",
+      client_secret: "[redacted]",
+      "x-api-key": "[redacted]",
+      passwordConfirm: "[redacted]",
+      maxTokens: 512,
+      tokenCount: 3,
+    });
+  });
+
+  it("redacts tokens in logged URLs and credentials in logged headers", async () => {
+    const lines: string[] = [];
+    const stream = new Writable({
+      write(chunk, _encoding, callback) {
+        lines.push(String(chunk));
+        callback();
+      },
+    });
+    const app = express();
+    app.use(pinoHttp({ logger: pino({ level: "debug" }, stream), ...httpLogOptions }));
+    app.get("/api/portal/auth", (_req, res) => {
+      res.cookie("sess", "set-should-not-log");
+      res.status(200).send("ok");
+    });
+    app.get("/api/portal/missing", (_req, res) => {
+      res.status(404).json({ error: "not found" });
+    });
+
+    for (const path of [
+      "/api/portal/auth?token=url-should-not-log&next=%2Fhome",
+      "/api/portal/missing?token=url2-should-not-log",
+    ]) {
+      await request(local.via(app))
+        .get(path)
+        .set("Cookie", "sess=cookie-should-not-log")
+        .set("Authorization", "Bearer auth-should-not-log");
+    }
+    for (let i = 0; i < 50 && lines.length < 2; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+
+    expect(lines).toHaveLength(2);
+    const logged = lines.join("");
+    for (const value of [
+      "url-should-not-log",
+      "url2-should-not-log",
+      "cookie-should-not-log",
+      "auth-should-not-log",
+      "set-should-not-log",
+    ]) {
+      expect(logged).not.toContain(value);
+    }
+    const first = JSON.parse(lines[0]!);
+    expect(first.msg).toBe("GET /api/portal/auth?token=[redacted]&next=%2Fhome 200");
+    expect(first.req.url).toBe("/api/portal/auth?token=[redacted]&next=%2Fhome");
+    expect(first.req.headers.cookie).toBe("[redacted]");
+    expect(first.req.headers.authorization).toBe("[redacted]");
+    expect(first.res.headers["set-cookie"]).toBe("[redacted]");
   });
 });

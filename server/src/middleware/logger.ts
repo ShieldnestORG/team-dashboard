@@ -2,10 +2,10 @@ import path from "node:path";
 import fs from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import pino from "pino";
-import { pinoHttp } from "pino-http";
+import { pinoHttp, type Options } from "pino-http";
 import { readConfigFile } from "../config-file.js";
 import { resolveDefaultLogsDir, resolveHomeAwarePath } from "../home-paths.js";
-import { redactSensitiveFields } from "./redact-sensitive-fields.js";
+import { redactSensitiveFields, redactUrl } from "./redact-sensitive-fields.js";
 
 function resolveServerLogDir(): string {
   const envOverride = process.env.PAPERCLIP_LOG_DIR?.trim();
@@ -84,8 +84,8 @@ export function httpLogCustomProps(
       return {
         errorContext: ctx.error,
         reqBody: redactSensitiveFields(ctx.reqBody),
-        reqParams: ctx.reqParams,
-        reqQuery: ctx.reqQuery,
+        reqParams: redactSensitiveFields(ctx.reqParams),
+        reqQuery: redactSensitiveFields(ctx.reqQuery),
       };
     }
     const props: Record<string, unknown> = {};
@@ -94,10 +94,10 @@ export function httpLogCustomProps(
       props.reqBody = redactSensitiveFields(body);
     }
     if (params && typeof params === "object" && Object.keys(params).length > 0) {
-      props.reqParams = params;
+      props.reqParams = redactSensitiveFields(params);
     }
     if (query && typeof query === "object" && Object.keys(query).length > 0) {
-      props.reqQuery = query;
+      props.reqQuery = redactSensitiveFields(query);
     }
     if ((req as any).route?.path) {
       props.routePath = (req as any).route.path;
@@ -107,20 +107,33 @@ export function httpLogCustomProps(
   return {};
 }
 
-export const httpLogger = pinoHttp({
-  logger,
+/** pino-http options other than the logger itself, exported for tests. */
+export const httpLogOptions = {
   customLogLevel(_req, res, err) {
     if (err || res.statusCode >= 500) return "error";
     if (res.statusCode >= 400) return "warn";
     return "info";
   },
   customSuccessMessage(req, res) {
-    return `${req.method} ${req.url} ${res.statusCode}`;
+    return `${req.method} ${redactUrl(req.url)} ${res.statusCode}`;
   },
   customErrorMessage(req, res, err) {
     const ctx = (res as any).__errorContext;
     const errMsg = ctx?.error?.message || err?.message || (res as any).err?.message || "unknown error";
-    return `${req.method} ${req.url} ${res.statusCode} — ${errMsg}`;
+    return `${req.method} ${redactUrl(req.url)} ${res.statusCode} — ${errMsg}`;
   },
   customProps: httpLogCustomProps,
-});
+  // pino-http hands these the standard serialized req/res objects.
+  serializers: {
+    req: (req) => ({
+      ...req,
+      url: redactUrl(req.url),
+      query: redactSensitiveFields(req.query),
+      params: redactSensitiveFields(req.params),
+      headers: redactSensitiveFields(req.headers),
+    }),
+    res: (res) => ({ ...res, headers: redactSensitiveFields(res.headers) }),
+  },
+} satisfies Options;
+
+export const httpLogger = pinoHttp({ logger, ...httpLogOptions });
