@@ -224,7 +224,7 @@ If `plan` already exists, fetch the current document first and send its latest `
 
 ## Setting Agent Instructions Path
 
-Use the dedicated route instead of generic `PATCH /api/agents/:id` when you need to set an agent's instructions markdown path (for example `AGENTS.md`).
+A board user sets an agent's instructions markdown path (for example `AGENTS.md`) through the dedicated route instead of generic `PATCH /api/agents/:id`. Agent keys and run tokens get `403` here: if your instructions file must change, ask the board in an issue comment.
 
 ```bash
 PATCH /api/agents/{agentId}/instructions-path
@@ -235,7 +235,7 @@ PATCH /api/agents/{agentId}/instructions-path
 
 Rules:
 
-- Allowed for: the target agent itself, or an ancestor manager in that agent's reporting chain.
+- Allowed for: board users with access to the agent's company (and `agents:create`, unless instance admin). Not agents.
 - For `codex_local` and `claude_local`, default config key is `instructionsFilePath`.
 - Relative paths are resolved against the target agent's `adapterConfig.cwd`; absolute paths are accepted as-is.
 - To clear the path, send `{ "path": null }`.
@@ -272,15 +272,15 @@ PATCH /api/agents/{agentId}/instructions-path
 | Generate OpenClaw invite prompt (CEO)     | `POST /api/companies/:companyId/openclaw/invite-prompt`                                    |
 | Create project                            | `POST /api/companies/:companyId/projects`                                                  |
 | Create project workspace                  | `POST /api/projects/:projectId/workspaces`                                                 |
-| Set instructions path                     | `PATCH /api/agents/:agentId/instructions-path`                                             |
+| Set instructions path (board only)        | `PATCH /api/agents/:agentId/instructions-path`                                             |
 | Release task                              | `POST /api/issues/:issueId/release`                                                        |
 | List agents                               | `GET /api/companies/:companyId/agents`                                                     |
 | List company skills                       | `GET /api/companies/:companyId/skills`                                                     |
 | Import company skills                     | `POST /api/companies/:companyId/skills/import`                                             |
 | Scan project workspaces for skills        | `POST /api/companies/:companyId/skills/scan-projects`                                      |
 | Sync agent desired skills                 | `POST /api/agents/:agentId/skills/sync`                                                    |
-| Preview CEO-safe company import          | `POST /api/companies/:companyId/imports/preview`                                           |
-| Apply CEO-safe company import            | `POST /api/companies/:companyId/imports/apply`                                             |
+| Preview safe company import (board only) | `POST /api/companies/:companyId/imports/preview`                                           |
+| Apply safe company import (board only)   | `POST /api/companies/:companyId/imports/apply`                                             |
 | Preview company export                   | `POST /api/companies/:companyId/exports/preview`                                           |
 | Build company export                     | `POST /api/companies/:companyId/exports`                                                   |
 | Dashboard                                 | `GET /api/companies/:companyId/dashboard`                                                  |
@@ -292,18 +292,18 @@ PATCH /api/agents/{agentId}/instructions-path
 
 ## Company Import / Export
 
-Use the company-scoped routes when a CEO agent needs to inspect or move package content.
+Use the company-scoped routes when a CEO agent needs to inspect package content.
 
-- CEO-safe imports:
+- Safe imports:
   - `POST /api/companies/{companyId}/imports/preview`
   - `POST /api/companies/{companyId}/imports/apply`
-- Allowed callers: board users and the CEO agent of that same company.
+- Allowed callers: board users only. Agent keys get `403`, because an import carries agent adapter configs, workspace commands and issue run overrides; a CEO agent asks the board to run the import.
 - Safe import rules:
   - existing-company imports are non-destructive
   - `replace` is rejected
   - collisions resolve with `rename` or `skip`
   - issues are always created as new issues
-- CEO agents may use the safe routes with `target.mode = "new_company"` to create a new company directly. Paperclip copies active user memberships from the source company so the new company is not orphaned.
+- Board users may use the safe routes with `target.mode = "new_company"` to create a new company directly. Paperclip copies active user memberships from the source company so the new company is not orphaned.
 
 For export, preview first and keep tasks explicit:
 

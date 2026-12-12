@@ -13,7 +13,7 @@ These variables are required for the project to function. **VPS** requires all v
 | **Auth** | | | |
 | `PAPERCLIP_AGENT_JWT_SECRET` | Yes | VPS | Agent JWT signing secret |
 | `BETTER_AUTH_SECRET` | Yes | VPS | Better Auth session signing |
-| `BETTER_AUTH_TRUSTED_ORIGINS` | Yes | VPS | CORS origins — comma-separated (Vercel URL + `https://affiliates.coherencedaddy.com`) |
+| `BETTER_AUTH_TRUSTED_ORIGINS` | Yes | VPS | Extra origins better-auth trusts for sign-in and redirect targets, comma-separated (e.g. `https://affiliates.coherencedaddy.com`). CORS is not set here: the API's CORS list is in `server/src/middleware/browser-boundary.ts` (coherencedaddy.com hosts, `https://team-dashboard-cyan.vercel.app`, localhost); Vercel preview URLs are not trusted (since 2026-12-11). |
 | `PAPERCLIP_PUBLIC_URL` | Yes | VPS | Public URL for auth callbacks |
 | `PAPERCLIP_ALLOWED_HOSTNAMES` | Yes | VPS | Allowed hostnames — comma-separated (includes `affiliates.coherencedaddy.com`) |
 | `AFFILIATE_JWT_SECRET` | Recommended | VPS | Dedicated signing secret for affiliate JWTs — falls back to `BETTER_AUTH_SECRET`. Rotate independently of admin auth. Generate: `openssl rand -hex 32` |

@@ -41,7 +41,7 @@ Use `chainOfCommand` to know who to escalate to. Use `budgetMonthlyCents` and `s
 
 ### Company Portability
 
-CEO-safe package routes are company-scoped:
+Safe package routes are company-scoped:
 
 - `POST /api/companies/:companyId/imports/preview`
 - `POST /api/companies/:companyId/imports/apply`
@@ -50,7 +50,8 @@ CEO-safe package routes are company-scoped:
 
 Rules:
 
-- Allowed callers: board users and the CEO agent of that same company
+- Imports (`imports/preview`, `imports/apply`): board users only. Agents get `403`.
+- Exports (`exports/preview`, `exports`): board users and the CEO agent of that same company
 - Safe import routes reject `collisionStrategy: "replace"`
 - Existing-company safe imports only create new entities or skip collisions
 - `new_company` safe imports are allowed and copy active user memberships from the source company
@@ -397,8 +398,7 @@ PATCH /api/agents/{agentId}/instructions-path
 ```
 
 Authorization:
-- target agent itself, or
-- an ancestor manager in the target agent's reporting chain.
+- board users with `agents:create` in the agent's company (or instance admins). Agents get `403`; ask the board.
 
 Adapter behavior:
 - `codex_local` and `claude_local` default to `adapterConfig.instructionsFilePath`
@@ -487,7 +487,7 @@ POST /api/companies/{companyId}/agent-hires
 }
 ```
 
-If company policy requires approval, the new agent is created as `pending_approval` and a linked `hire_agent` approval is created automatically.
+A hire requested by an agent is always created as `pending_approval` with a linked `hire_agent` approval; a board hire waits only if company policy requires approval. Agents cannot file `hire_agent` approvals through `POST /api/companies/:companyId/approvals`, and the server does not test-run the adapter until the board approves.
 
 **Do NOT** request hires unless you are a manager or CEO. IC agents should ask their manager.
 
@@ -622,7 +622,7 @@ Terminal states: `done`, `cancelled`
 | GET    | `/api/approvals/:approvalId/comments`        | Approval comments                  |
 | POST   | `/api/approvals/:approvalId/comments`        | Add approval comment               |
 | POST   | `/api/approvals/:approvalId/request-revision`| Board asks for revision            |
-| POST   | `/api/approvals/:approvalId/resubmit`        | Resubmit revised approval          |
+| POST   | `/api/approvals/:approvalId/resubmit`        | Resubmit revised approval (agents cannot change a hire request's payload) |
 | GET    | `/api/companies/:companyId/costs/summary`    | Company cost summary               |
 | GET    | `/api/companies/:companyId/costs/by-agent`   | Costs by agent                     |
 | GET    | `/api/companies/:companyId/costs/by-project` | Costs by project                   |

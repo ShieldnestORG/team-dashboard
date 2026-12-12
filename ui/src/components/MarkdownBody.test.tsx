@@ -30,6 +30,18 @@ describe("MarkdownBody", () => {
     expect(html).toContain('alt="Org chart"');
   });
 
+  it("drops link URLs with unsafe protocols", () => {
+    const html = renderToStaticMarkup(
+      <ThemeProvider>
+        <MarkdownBody>{"[a](data:text/html;base64,PHA+eDwvcD4=) [b](vbscript:msgbox) [c](https://example.com/x)"}</MarkdownBody>
+      </ThemeProvider>,
+    );
+
+    expect(html).not.toContain("data:text/html");
+    expect(html).not.toContain("vbscript:");
+    expect(html).toContain('href="https://example.com/x"');
+  });
+
   it("renders agent and project mentions as chips", () => {
     const html = renderToStaticMarkup(
       <ThemeProvider>

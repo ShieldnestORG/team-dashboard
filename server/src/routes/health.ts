@@ -7,6 +7,15 @@ import { readPersistedDevServerStatus, toDevServerHealthStatus } from "../dev-se
 import { instanceSettingsService } from "../services/instance-settings.js";
 import { serverVersion } from "../version.js";
 
+/** In authenticated mode an anonymous caller sees only what the sign-in screen needs: no version, no internals. */
+function shouldExposeFullHealthDetails(
+  actorType: "none" | "board" | "agent" | null | undefined,
+  deploymentMode: DeploymentMode,
+) {
+  if (deploymentMode !== "authenticated") return true;
+  return actorType === "board" || actorType === "agent";
+}
+
 export function healthRoutes(
   db?: Db,
   opts: {
@@ -23,9 +32,14 @@ export function healthRoutes(
 ) {
   const router = Router();
 
-  router.get("/", async (_req, res) => {
+  router.get("/", async (req, res) => {
+    const exposeFullDetails = shouldExposeFullHealthDetails(req.actor?.type, opts.deploymentMode);
     if (!db) {
-      res.json({ status: "ok", version: serverVersion });
+      res.json(
+        exposeFullDetails
+          ? { status: "ok", version: serverVersion }
+          : { status: "ok", deploymentMode: opts.deploymentMode },
+      );
       return;
     }
 
@@ -55,6 +69,16 @@ export function healthRoutes(
           .then((rows) => Number(rows[0]?.count ?? 0));
         bootstrapInviteActive = inviteCount > 0;
       }
+    }
+
+    if (!exposeFullDetails) {
+      res.json({
+        status: "ok",
+        deploymentMode: opts.deploymentMode,
+        bootstrapStatus,
+        bootstrapInviteActive,
+      });
+      return;
     }
 
     const persistedDevServerStatus = readPersistedDevServerStatus();
@@ -110,7 +134,11 @@ export function healthRoutes(
    * Lightweight metrics endpoint for monitoring.
    * Returns agent, run, and system counts in JSON.
    */
-  router.get("/metrics", async (_req, res) => {
+  router.get("/metrics", async (req, res) => {
+    if (!shouldExposeFullHealthDetails(req.actor?.type, opts.deploymentMode)) {
+      res.status(401).json({ error: "Unauthorized" });
+      return;
+    }
     if (!db) {
       res.json({ status: "no_database" });
       return;

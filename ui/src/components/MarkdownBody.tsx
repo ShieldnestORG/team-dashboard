@@ -1,9 +1,14 @@
 import { isValidElement, useEffect, useId, useState, type ReactNode } from "react";
-import Markdown, { type Components } from "react-markdown";
+import Markdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { cn } from "../lib/utils";
 import { useTheme } from "../context/ThemeContext";
 import { mentionChipInlineStyle, parseMentionChipHref } from "../lib/mention-chips";
+
+/** Mention chips use their own schemes; every other URL goes through react-markdown's safe-protocol filter. */
+function safeMarkdownUrlTransform(url: string): string {
+  return parseMentionChipHref(url) ? url : defaultUrlTransform(url);
+}
 
 interface MarkdownBodyProps {
   children: string;
@@ -144,7 +149,7 @@ export function MarkdownBody({ children, className, resolveImageSrc }: MarkdownB
         className,
       )}
     >
-      <Markdown remarkPlugins={[remarkGfm]} components={components} urlTransform={(url) => url}>
+      <Markdown remarkPlugins={[remarkGfm]} components={components} urlTransform={safeMarkdownUrlTransform}>
         {children}
       </Markdown>
     </div>

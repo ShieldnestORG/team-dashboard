@@ -126,18 +126,14 @@ describe("company portability routes", () => {
     });
   });
 
-  it("rejects replace collision strategy on CEO-safe import routes", async () => {
-    mockAgentService.getById.mockResolvedValue({
-      id: "agent-1",
-      companyId: "11111111-1111-4111-8111-111111111111",
-      role: "ceo",
-    });
+  it("rejects replace collision strategy on safe import routes", async () => {
+    // Safe import routes are board-only; the replace rule still applies to board users.
     const app = await createApp({
-      type: "agent",
-      agentId: "agent-1",
-      companyId: "11111111-1111-4111-8111-111111111111",
-      source: "agent_key",
-      runId: "run-1",
+      type: "board",
+      userId: "user-1",
+      companyIds: ["11111111-1111-4111-8111-111111111111"],
+      source: "session",
+      isInstanceAdmin: false,
     });
 
     const res = await request(local.via(app))

@@ -1,4 +1,16 @@
 import type { Request, RequestHandler } from "express";
+import type { DeploymentExposure, DeploymentMode } from "@paperclipai/shared";
+
+/** Private deployments check the Host header in both modes; local_trusted has no sign-in to fall back on. */
+export function shouldEnablePrivateHostnameGuard(opts: {
+  deploymentMode: DeploymentMode;
+  deploymentExposure: DeploymentExposure;
+}): boolean {
+  return (
+    opts.deploymentExposure === "private" &&
+    (opts.deploymentMode === "local_trusted" || opts.deploymentMode === "authenticated")
+  );
+}
 
 function isLoopbackHostname(hostname: string): boolean {
   const normalized = hostname.trim().toLowerCase();
@@ -6,7 +18,9 @@ function isLoopbackHostname(hostname: string): boolean {
 }
 
 function extractHostname(req: Request): string | null {
-  const forwardedHost = req.header("x-forwarded-host")?.split(",")[0]?.trim();
+  // X-Forwarded-Host counts only behind a trusted proxy; a browser page can set it itself.
+  const trustProxy = Boolean(req.app?.get?.("trust proxy"));
+  const forwardedHost = trustProxy ? req.header("x-forwarded-host")?.split(",")[0]?.trim() : undefined;
   const hostHeader = req.header("host")?.trim();
   const raw = forwardedHost || hostHeader;
   if (!raw) return null;

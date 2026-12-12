@@ -391,8 +391,9 @@ Agent-oriented invite onboarding now exposes machine-readable API docs:
 - `GET /api/invites/:token` returns invite summary plus onboarding and skills index links.
 - `GET /api/invites/:token/onboarding` returns onboarding manifest details (registration endpoint, claim endpoint template, skill install hints).
 - `GET /api/invites/:token/onboarding.txt` returns a plain-text onboarding doc intended for both human operators and agents (llm.txt-style handoff), including optional inviter message and suggested network host candidates.
-- `GET /api/skills/index` lists available skill documents.
-- `GET /api/skills/paperclip` returns the Paperclip heartbeat skill markdown.
+- `GET /api/skills/index` lists available skill documents (signed-in callers only; anonymous gets `401`).
+- `GET /api/skills/paperclip` returns the Paperclip heartbeat skill markdown (signed-in callers only).
+- `GET /api/invites/:token/skills/index` and `GET /api/invites/:token/skills/paperclip` serve the Paperclip skill to an invited agent that has no key yet, while the invite is live.
 
 ## OpenClaw Join Smoke Test
 

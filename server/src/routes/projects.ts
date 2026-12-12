@@ -11,6 +11,11 @@ import { validate } from "../middleware/validate.js";
 import { projectService, logActivity } from "../services/index.js";
 import { conflict } from "../errors.js";
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
+import {
+  assertNoAgentHostConfigMutation,
+  collectProjectHostPaths,
+  collectProjectWorkspaceHostPaths,
+} from "./agent-host-config-authz.js";
 
 export function projectRoutes(db: Db) {
   const router = Router();
@@ -78,6 +83,10 @@ export function projectRoutes(db: Db) {
     };
 
     const { workspace, ...projectData } = req.body as CreateProjectPayload;
+    assertNoAgentHostConfigMutation(req, [
+      ...collectProjectHostPaths(projectData),
+      ...collectProjectWorkspaceHostPaths(workspace, "workspace"),
+    ]);
     const project = await svc.create(companyId, projectData);
     let createdWorkspaceId: string | null = null;
     if (workspace) {
@@ -116,6 +125,7 @@ export function projectRoutes(db: Db) {
       return;
     }
     assertCompanyAccess(req, existing.companyId);
+    assertNoAgentHostConfigMutation(req, collectProjectHostPaths(req.body));
     const body = { ...req.body };
     if (typeof body.archivedAt === "string") {
       body.archivedAt = new Date(body.archivedAt);
@@ -161,6 +171,7 @@ export function projectRoutes(db: Db) {
       return;
     }
     assertCompanyAccess(req, existing.companyId);
+    assertNoAgentHostConfigMutation(req, collectProjectWorkspaceHostPaths(req.body));
     const workspace = await svc.createWorkspace(id, req.body);
     if (!workspace) {
       res.status(422).json({ error: "Invalid project workspace payload" });
@@ -199,6 +210,7 @@ export function projectRoutes(db: Db) {
         return;
       }
       assertCompanyAccess(req, existing.companyId);
+      assertNoAgentHostConfigMutation(req, collectProjectWorkspaceHostPaths(req.body));
       const workspaceExists = (await svc.listWorkspaces(id)).some((workspace) => workspace.id === workspaceId);
       if (!workspaceExists) {
         res.status(404).json({ error: "Project workspace not found" });

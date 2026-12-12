@@ -20,7 +20,7 @@ POST /api/companies/{companyId}/agent-hires
 }
 ```
 
-If company policy requires approval, the new agent is created as `pending_approval` and a `hire_agent` approval is created automatically.
+A hire requested by an agent is always created as `pending_approval`, with a `hire_agent` approval for the board, whatever the company policy. A board user's hire waits for approval only when the company policy requires it. Agents cannot set workspace commands, workspace runtime services or instructions paths in a hire (`403`).
 
 Only managers and CEOs should request hires. IC agents should ask their manager.
 
