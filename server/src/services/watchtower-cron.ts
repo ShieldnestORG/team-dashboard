@@ -155,20 +155,25 @@ export async function runWeeklyWatchtowerJobs(
   return { processed, totalMentions, errors, skippedNoRecipient };
 }
 
-async function sendDigest(
-  to: string,
+/**
+ * Build the weekly digest payload for one run. Pure — exported for tests.
+ * `engineFailures` is present only when an engine left cells unanswered, so a
+ * clean run's payload is unchanged (same pattern as `rank`).
+ */
+export function buildWeeklyDigestData(
   brand: string,
   result: Awaited<ReturnType<typeof runSubscription>>,
   subscriptionCreatedAt: Date,
-): Promise<void> {
+): WatchtowerWeeklyDigestData {
   const summary = result.summary;
   const totalEngines = Object.keys(summary.byEngine).length;
   const portal = process.env.TEAM_DASHBOARD_PUBLIC_URL ?? "";
   const reportUrl = portal
     ? `${portal.replace(/\/$/, "")}/api/watchtower/runs/${result.runId}`
     : "";
+  const engineFailures = summarizeEngineFailures(summary);
 
-  const data: WatchtowerWeeklyDigestData = {
+  return {
     brand,
     weekStartISO: subscriptionCreatedAt.toISOString(),
     totalMentions: result.mentionCount,
@@ -187,12 +192,44 @@ async function sendDigest(
     ...(summary.accuracyAlerts && summary.accuracyAlerts.length > 0
       ? { accuracyAlerts: summary.accuracyAlerts }
       : {}),
+    ...(engineFailures.length > 0 ? { engineFailures } : {}),
   };
+}
 
+/** Per engine with failed cells: counts + the most common error class. */
+function summarizeEngineFailures(
+  summary: Awaited<ReturnType<typeof runSubscription>>["summary"],
+): NonNullable<WatchtowerWeeklyDigestData["engineFailures"]> {
+  const out: NonNullable<WatchtowerWeeklyDigestData["engineFailures"]> = [];
+  for (const [engine, counts] of Object.entries(summary.byEngine)) {
+    if (!counts.failed) continue;
+    const tally = new Map<string, number>();
+    for (const e of summary.engineErrors ?? []) {
+      if (e.engine === engine) tally.set(e.error, (tally.get(e.error) ?? 0) + 1);
+    }
+    let reason = "";
+    let best = 0;
+    for (const [error, n] of tally) {
+      if (n > best) {
+        reason = error;
+        best = n;
+      }
+    }
+    out.push({ engine, failed: counts.failed, queried: counts.queried, reason });
+  }
+  return out;
+}
+
+async function sendDigest(
+  to: string,
+  brand: string,
+  result: Awaited<ReturnType<typeof runSubscription>>,
+  subscriptionCreatedAt: Date,
+): Promise<void> {
   await sendWatchtowerDigest({
     kind: "watchtower_weekly_digest",
     to,
-    data,
+    data: buildWeeklyDigestData(brand, result, subscriptionCreatedAt),
     messageId: `watchtower:${result.runId}`,
   });
 }

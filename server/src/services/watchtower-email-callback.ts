@@ -73,6 +73,20 @@ export interface WatchtowerWeeklyDigestData {
     correction: string        // what the ground truth actually says
     severity: "high" | "low"  // judge-assigned; high = factual contradiction, low = misleading/incomplete
   }>;
+  /**
+   * Engines that left cells unanswered this run (HTTP 429 quota, 5xx,
+   * timeout, blank answer), one entry per engine: `failed` of `queried`
+   * cells and the most common error class. Present only when some engine
+   * failed; a failed cell is NOT a "not mentioned" result. Optional +
+   * backward-compatible: the storefront template ignores it until it
+   * renders a "did not answer" line (coherencedaddy-landing follow-up).
+   */
+  engineFailures?: Array<{
+    engine: string;
+    failed: number;
+    queried: number;
+    reason: string;
+  }>;
   // TODO(stream-f): when Agent E ships the `watchtower_prompt_versions`
   // table (PR pending), add an optional `promptVersionChange` field here
   // and inline a "prompt set changed since last run" notice in the

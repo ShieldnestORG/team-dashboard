@@ -185,6 +185,43 @@ describeDb("runSubscription (e2e)", () => {
     expect(stored).toHaveLength(3);
   });
 
+  it("stores a failed engine call as a failure with its error class, not as an answer", async () => {
+    const subId = randomUUID();
+    await db.insert(watchtowerSubscriptions).values({
+      id: subId,
+      brandName: "Brand",
+      prompts: ["one prompt"],
+      status: "active",
+      frequency: "weekly",
+      promptCap: 25,
+    });
+
+    const failing: EngineAdapter = {
+      id: "gemini",
+      enabled: () => true,
+      query: async () => ({
+        text: "",
+        latencyMs: 80,
+        ok: false,
+        error: "HTTP 429 RESOURCE_EXHAUSTED after 3 attempts",
+      }),
+    };
+
+    const result = await runSubscription(db, subId, { engines: [failing] });
+
+    expect(result.summary.byEngine.gemini).toEqual({ queried: 1, mentioned: 0, failed: 1 });
+    expect(result.summary.engineErrors).toEqual([
+      { engine: "gemini", prompt: "one prompt", error: "HTTP 429 RESOURCE_EXHAUSTED after 3 attempts" },
+    ]);
+    const [run] = await db.select().from(watchtowerRuns);
+    expect((run!.summary as { engineErrors?: unknown[] }).engineErrors).toHaveLength(1);
+    const stored = await db.select().from(watchtowerResults);
+    expect(stored).toHaveLength(1);
+    // Empty raw_response stays the "engine failed" marker the admin board counts.
+    expect(stored[0]!.rawResponse).toBe("");
+    expect(stored[0]!.sentiment).toBe("unknown");
+  });
+
   it("ceiling never exceeds HARD_PROMPT_CEILING", () => {
     // Sanity assertion the constant is what callers expect.
     expect(HARD_PROMPT_CEILING).toBe(50);

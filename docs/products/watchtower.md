@@ -15,7 +15,7 @@ Stripe price ID lives in `docs/deploy/stripe-products.md`. Frequency `daily` is 
 - A **subscription** is one `(brand_name, domain, prompts[])` bundle.
 - Every Monday 09:00 UTC the cron `watchtower:weekly-runs` selects every `status='active'` AND `frequency='weekly'` subscription and runs each prompt against each enabled engine.
 - One row per `(prompt, engine)` lands in `watchtower_results` with: `mentioned`, `sentiment`, `excerpt`, `raw_response` (capped 8 KB), `latency_ms`.
-- One `watchtower_runs` row aggregates the cycle and stores a JSONB summary used by the email digest (per-engine mention counts + top-3 excerpts).
+- One `watchtower_runs` row aggregates the cycle and stores a JSONB summary used by the email digest (per-engine mention counts + top-3 excerpts). Since 2026-12-13 `byEngine[engine]` also has `failed` (cells the engine did not answer) and `engineErrors` lists each failed cell with its error class (e.g. `HTTP 429 RESOURCE_EXHAUSTED after 3 attempts`); a failed cell keeps `raw_response = ''` and `sentiment = 'unknown'` and is **not** a "not mentioned" result. The digest payload carries `engineFailures` (per engine: failed of queried + the most common reason) when any engine failed.
 - A digest email is sent to the recipient resolved from `watchtower_subscriptions.account_id` → `customer_accounts.email`. If no account is linked, the digest is **skipped with a warning** rather than falling back to a shared ops env address — preventing cross-customer leaks. Per-row send/skip outcomes are logged with the (masked) recipient and surface in the cron summary as `skippedNoRecipient`.
 
 ## v1 detection — DO NOT use these signals for marketing claims
@@ -35,7 +35,7 @@ Two design decisions deliberately trade fidelity for shipping speed; both are fl
 - **Rule:** keyword bag.
   - `positive` if response contains brand AND any of `recommend, best, great, leading`
   - `negative` if response contains brand AND any of `avoid, bad, poor, scam`
-  - else `neutral`. Empty response = `unknown`.
+  - else `neutral`. No answer (engine failure or blank answer) = `unknown`.
 - **Why this is bad:** any AI-style "you might want to avoid X if Y" trips negative; "Stripe is the leading processor" trips positive even when paraphrasing third-party copy.
 
 **v2 plan:** classifier prompt that returns `{positive | neutral | negative}` against the surrounding ±200 chars of the brand mention.
@@ -55,7 +55,7 @@ Order-of-magnitude estimates at v1 model choices and ~600 max output tokens. Tre
 | ChatGPT | gpt-4o-mini | ~$0.0003 | ~$0.0075 | Cheapest of the five for billed tiers |
 | Claude | claude-haiku-4-5 | ~$0.001 | ~$0.025 | Override via `WATCHTOWER_CLAUDE_MODEL` if quality needs Sonnet |
 | Perplexity | sonar | ~$0.001 | ~$0.025 | Includes citation overhead |
-| Gemini | gemini-2.0-flash | ~$0.00015 | ~$0.004 | Skipped if `GEMINI_API_KEY` unset |
+| Gemini | gemini-3.5-flash-lite | ~$0.00015 | ~$0.004 | Skipped if `WATCHTOWER_GEMINI_API_KEY` unset. Cost cells are the old 2.0-flash estimate, not re-measured. gemini-2.5-flash was shut down 2026-12-01 (Google routes it to 3.5-flash-lite) |
 | Grok | grok-2-1212 | ~$0.006 | ~$0.15 | xAI; OpenAI-compatible API — dominates per-run cost |
 | **Total / week** | | | **≈ $0.21** | |
 | **Total / month** | | | **≈ $0.85** | |
@@ -74,6 +74,8 @@ All engine keys are **product-scoped with the `WATCHTOWER_` prefix** so credenti
 | `WATCHTOWER_GEMINI_API_KEY` | Gemini engine | Same — explicitly mandated to skip-not-crash by the spec |
 | `WATCHTOWER_GROK_API_KEY` | Grok engine | Same skip-with-warning behavior |
 | `WATCHTOWER_CLAUDE_MODEL` | optional override | defaults to `claude-haiku-4-5` |
+| `WATCHTOWER_GEMINI_MODEL` | optional override | defaults to `gemini-3.5-flash-lite` |
+| `WATCHTOWER_GEMINI_MIN_INTERVAL_MS` | optional | spacing between Gemini calls in weekly/manual runs, default `6500` (the key's per-minute quota); `0` = no spacing. The public answer-check is never spaced or retried |
 | `WATCHTOWER_CALLBACK_KEY` | digest email HMAC | digest send is no-op'd with a warning |
 | `WATCHTOWER_EMAIL_CALLBACK_URL` | storefront receiver override | falls back to `https://freetools.coherencedaddy.com/api/email/watchtower` |
 | `WATCHTOWER_DIGEST_EMAIL` | (deprecated — no longer read) | n/a — recipient is now resolved per row via `customer_accounts.email` |
@@ -160,6 +162,15 @@ PR for the source list).
 - **2026-12-13** — Checkout refuses prompts too long for Stripe metadata (was: cut, then zero prompts
   stored), and answers `checkoutUrl` as well as `url`: the storefront signup form
   (coherencedaddy-landing `components/tools/WatchtowerSignup.tsx`) reads `json.checkoutUrl`.
+- **2026-12-13** — **Gemini blanks fixed** (`fix/watchtower-gemini-1213`). Production had 121 of 164
+  Gemini cells blank over 30 days; every blank was an HTTP 429 RESOURCE_EXHAUSTED (per-minute quota hit
+  by ~40 calls in a minute), a 503 UNAVAILABLE or a 30 s timeout, and `runSubscription` dropped the
+  adapter's error. Now: Gemini calls in a run are spaced and retried (bounded, honours Google's retry
+  delay, no retry on a per-day quota), the default model is `gemini-3.5-flash-lite`, a 200 without text
+  is a failure with its reason, and failures are stored in the run summary (`failed`, `engineErrors`) and
+  the digest payload (`engineFailures`). The storefront digest template does not render
+  `engineFailures` yet (coherencedaddy-landing follow-up), and the portal still shows a failed cell as
+  "Not mentioned" (app-coherencedaddy-portal follow-up: treat `sentiment = 'unknown'` as "no answer").
 - **2026-10-11** — **Four comped ecosystem subscriptions** (owner: "put them on the watchtower
   for free"): Starwise Ventures, Exegesis Ventures, Mark Joseph Jr Co, Upright Prospects. Seeded by
   `server/scripts/seed-ecosystem-partners-2026-10-11.ts` (dry run by default, `--apply` to write,

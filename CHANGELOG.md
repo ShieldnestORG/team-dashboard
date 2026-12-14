@@ -49,6 +49,16 @@ until they ship to production.
   from local commit 6c3306f7) and prints the real deploy step: fast-forward to `origin/master`, check HEAD, rollback
   tag, `docker compose up -d --build --no-deps server`. `docs/deploy/production.md` and `CLAUDE.md` say the same.
 
+### Watchtower — Gemini answers no longer stored as blanks (2026-12-13)
+
+- Gemini engine: default model `gemini-3.5-flash-lite` (gemini-2.5-flash shut down 2026-12-01). Weekly/manual
+  runs space Gemini calls (`WATCHTOWER_GEMINI_MIN_INTERVAL_MS`, default 6500) and retry 429/5xx at most 3 times,
+  honouring Google's retry delay; a per-day quota is not retried. The public answer-check stays one fast attempt.
+- A 200 without answer text (MAX_TOKENS, blocked prompt) is a failure with its reason, not a blank success.
+- Run summary: `byEngine[engine].failed` + `engineErrors` (error class per failed cell). Digest payload:
+  optional `engineFailures`. A failed cell is no longer indistinguishable from "not mentioned".
+- Docs: `docs/products/watchtower.md`.
+
 ### Branded emails — team-dashboard mail moves onto the house email look (2026-11-21, DEV-141)
 
 - New `server/src/services/email-theme.ts`: palette, PNG monogram + coral rule, components and two frames ported from

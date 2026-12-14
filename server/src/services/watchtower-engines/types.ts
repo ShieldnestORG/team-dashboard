@@ -11,6 +11,11 @@ export type EngineId = "chatgpt" | "claude" | "perplexity" | "gemini" | "grok";
 
 export interface EngineQuery {
   prompt: string;
+  /** True for the weekly/manual run fan-out (runSubscription): nobody waits
+   *  on a single cell, so an adapter may space its calls and retry 429/5xx
+   *  with a bounded backoff. Unset for the public one-shot (answer-check):
+   *  one fast attempt. Adapters without quota trouble may ignore it. */
+  batch?: boolean;
 }
 
 export interface EngineResponse {
@@ -21,8 +26,9 @@ export interface EngineResponse {
   latencyMs: number;
   /** True iff the underlying API call succeeded and returned text. */
   ok: boolean;
-  /** Optional human-readable error string when ok=false. Logged but not
-   *  persisted to a separate column in v1. */
+  /** Optional human-readable error class when ok=false. No secrets, no raw
+   *  provider bodies: runSubscription stores it in the run summary
+   *  (`engineErrors`) and the digest payload (`engineFailures`). */
   error?: string;
 }
 
