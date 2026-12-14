@@ -7,6 +7,23 @@ until they ship to production.
 
 ## [Unreleased]
 
+### Partner checkout and Watchtower checkout fixes (2026-12-13)
+
+- Admin partner tier dropdown offers proof / performance / premium (was proof / partner / premium; "partner" billed
+  Proof and got 0 mentions). The admin checkout refuses a tier that is not sold instead of billing Proof; an old
+  stored tier shows in the dropdown as "(not sold, pick a tier)". Stored rows are not migrated.
+- Admin checkout lands the payer on `/partner-dashboard/<slug>?token=…` (success and cancel), like the public
+  sign-up, instead of the board page. `PARTNER_CHECKOUT_SUCCESS_URL` / `_CANCEL_URL` still override.
+- Partner checkouts copy their metadata onto the Subscription (`subscriptionMetadata`, opt-in in
+  `services/stripe-checkout.ts`; Watchtower, University and portal checkouts send the same request as before). The
+  `/api/stripe/webhook` router also reads invoice `parent.subscription_details.metadata`, so renewal, failed-payment
+  and cancel events reach `handlePartnerStripeEvent`. Partner activation reads `current_period_end` from
+  subscription items when the subscription has none at top level (Stripe API 2025-03-31.basil and later).
+- Watchtower checkout refuses prompts whose JSON is over 490 characters with a plain 400 (was: cut, then the
+  subscription was created with zero prompts) and answers `checkoutUrl` as well as `url`.
+- Admin partner page: new **Public listing** card (featured, featured order, tagline, logo address) saving through
+  `PUT /api/partners/:slug`.
+
 ### Branded emails — team-dashboard mail moves onto the house email look (2026-11-21, DEV-141)
 
 - New `server/src/services/email-theme.ts`: palette, PNG monogram + coral rule, components and two frames ported from

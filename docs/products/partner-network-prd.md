@@ -15,6 +15,18 @@ Every partner also gets a deployed microsite (`{slug}.coherencedaddy.com`) — a
 5. Activation — shared partner webhook (`handlePartnerStripeEvent` in [server/src/routes/directory-listings.ts](../../server/src/routes/directory-listings.ts)) flips `status='active'`, sends the `partner-welcome` email containing the dashboard magic link, and kicks off microsite deployment.
 6. Landing — partner is redirected to `/partner-dashboard/{slug}?token={dashboardToken}`.
 
+Both checkouts (this public one and the admin "Send Checkout Link" on a partner's CRM tab, `POST /api/partners/:slug/checkout`)
+put `source=partner_network`, `partner_slug`, `partner_id` and `tier` on the Checkout session **and** on the Subscription
+(`subscription_data[metadata]`, since 2026-12-13). The webhook router finds the partner handler from the event object's
+`metadata.source`, or, for invoices, from the subscription metadata Stripe copies onto the invoice
+(`parent.subscription_details.metadata`). Without the Subscription copy, renewal (`invoice.paid`), failed payment
+(`invoice.payment_failed`) and cancel (`customer.subscription.deleted`) never reached the partner handler. The admin
+checkout lands on the same `/partner-dashboard/{slug}?token=…` page (it used to land on the board page `/partners/{slug}`),
+and it refuses a tier other than proof, performance or premium instead of billing it as Proof.
+
+The admin partner page's CRM tab has a **Public listing** card for `featured`, `featuredOrder`, `tagline` and `logoUrl`
+(saved through `PUT /api/partners/:slug`). Paying never sets `featured`; someone sets it here.
+
 The marketing/directory landing at `partners.coherencedaddy.com` (featured partners grid, how-it-works) is served from **coherencedaddy-landing** via Next.js middleware rewrite to `/partners-home/*` — NOT from team-dashboard.
 
 ---

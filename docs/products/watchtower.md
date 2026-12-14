@@ -44,6 +44,7 @@ Two design decisions deliberately trade fidelity for shipping speed; both are fl
 
 - **Default 25** prompts/subscription. Most operators don't have more than ~10 distinct buyer-intent queries; 25 is the SaaS-norm sweet spot.
 - **Hard ceiling 50.** Enforced in `services/watchtower-monitor.ts` (`HARD_PROMPT_CEILING`). Per `CLAUDE.md` cost protection — a runaway prompt list at 50 × 5 engines = 250 LLM calls per subscription per run; at the math below that's still under $0.05/run, but we want the budget brake to be deliberate.
+- **Checkout size limit (2026-12-13).** The paid checkout carries the prompts to the webhook as JSON in one Stripe metadata value (Stripe caps a value at 500 characters). `POST /api/watchtower/checkout` refuses with a 400 when that JSON is longer than 490 characters (`PROMPTS_METADATA_MAX`, roughly 8 short prompts); the signup form shows the message. Until then the route cut the JSON at 490 characters, the cut JSON failed to parse, and the webhook created the subscription with zero prompts and no error. More prompts can be added after subscribing (`PATCH /api/watchtower/subscriptions/:id/prompts`). Competitors typed on the paid form are still not read by the checkout route.
 
 ## Cost per run (default 25 prompts × 5 engines = 125 calls)
 
@@ -156,6 +157,9 @@ PR for the source list).
 
 ## Changelog
 
+- **2026-12-13** — Checkout refuses prompts too long for Stripe metadata (was: cut, then zero prompts
+  stored), and answers `checkoutUrl` as well as `url`: the storefront signup form
+  (coherencedaddy-landing `components/tools/WatchtowerSignup.tsx`) reads `json.checkoutUrl`.
 - **2026-10-11** — **Four comped ecosystem subscriptions** (owner: "put them on the watchtower
   for free"): Starwise Ventures, Exegesis Ventures, Mark Joseph Jr Co, Upright Prospects. Seeded by
   `server/scripts/seed-ecosystem-partners-2026-10-11.ts` (dry run by default, `--apply` to write,
