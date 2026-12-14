@@ -11,6 +11,7 @@ import {
   _setGeminiTimingForTests,
   geminiAdapter,
 } from "../services/watchtower-engines/gemini.js";
+import type { EngineRunState } from "../services/watchtower-engines/types.js";
 
 const ORIGINAL_FETCH = global.fetch;
 const ORIGINAL_ENV = { ...process.env };
@@ -227,6 +228,70 @@ describe("gemini adapter — batch runs honour 429 and 503", () => {
     const call = warn.mock.calls.find((c) => String(c[1] ?? "").includes("watchtower:gemini non-2xx"));
     expect(call).toBeDefined();
     expect(call![0]).toMatchObject({ status: 429, quotaId: PER_DAY, retryDelayMs: 30_000 });
+  });
+});
+
+// A per-day quota does not come back before midnight Pacific, so once one cell
+// of a run hits it, the rest of that run's Gemini cells are not sent: each
+// fails at once with the reason and is still counted as a failure.
+describe("gemini adapter — a per-day quota ends the run's Gemini calls", () => {
+  it("after a per-day 429, later cells of the same run are not sent", async () => {
+    const run: EngineRunState = {};
+    const fetchFn = mockFetchSequence([() => quota429(PER_DAY, "30s"), () => OK("never reached")]);
+    const first = await geminiAdapter.query({ prompt: "a", batch: true, run });
+    const second = await geminiAdapter.query({ prompt: "b", batch: true, run });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(first.ok).toBe(false);
+    expect(second.ok).toBe(false);
+    expect(second.text).toBe("");
+    expect(second.error).toContain("daily quota");
+    expect(second.error).toContain("not sent");
+  });
+
+  it("a cell already waiting for its slot is not sent once the quota is used up", async () => {
+    process.env.WATCHTOWER_GEMINI_MIN_INTERVAL_MS = "5000";
+    // A sleep that really yields, so the first call's 429 lands while the
+    // second cell waits for its slot.
+    _setGeminiTimingForTests({
+      now: () => fakeNow,
+      sleep: async (ms: number) => {
+        waits.push(ms);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        fakeNow += ms;
+      },
+    });
+    const run: EngineRunState = {};
+    const fetchFn = mockFetchSequence([() => quota429(PER_DAY), () => OK("never reached")]);
+    const [first, second] = await Promise.all([
+      geminiAdapter.query({ prompt: "a", batch: true, run }),
+      geminiAdapter.query({ prompt: "b", batch: true, run }),
+    ]);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(first.error).toContain("daily quota");
+    expect(second.ok).toBe(false);
+    expect(second.error).toContain("not sent");
+  });
+
+  it("another run still asks: the stop is per run", async () => {
+    const fetchFn = mockFetchSequence([() => quota429(PER_DAY), () => OK("other run answer")]);
+    await geminiAdapter.query({ prompt: "a", batch: true, run: {} });
+    const other = await geminiAdapter.query({ prompt: "a", batch: true, run: {} });
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(other.ok).toBe(true);
+  });
+
+  it("a per-minute 429 does not end the run (it is retried as before)", async () => {
+    const run: EngineRunState = {};
+    const fetchFn = mockFetchSequence([
+      () => quota429(PER_MINUTE, "1s"),
+      () => quota429(PER_MINUTE, "1s"),
+      () => quota429(PER_MINUTE, "1s"),
+      () => OK("later cell answer"),
+    ]);
+    await geminiAdapter.query({ prompt: "a", batch: true, run });
+    const later = await geminiAdapter.query({ prompt: "b", batch: true, run });
+    expect(fetchFn).toHaveBeenCalledTimes(4);
+    expect(later.ok).toBe(true);
   });
 });
 
