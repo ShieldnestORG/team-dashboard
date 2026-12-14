@@ -108,8 +108,14 @@ export function detectMention(
 }
 
 export interface RunSummary {
-  /** Per-engine mention counts. Keys are EngineId values. */
-  byEngine: Record<string, { queried: number; mentioned: number }>;
+  /**
+   * Per-engine counts. Keys are EngineId values. `queried` = cells asked,
+   * `failed` = cells the engine did not answer (HTTP error, timeout, blank
+   * answer), so "not mentioned" is `queried - failed - mentioned`. Runs stored
+   * before this field existed have no `failed` key (their failures are the
+   * empty-raw_response rows).
+   */
+  byEngine: Record<string, { queried: number; mentioned: number; failed: number }>;
   /** Top-3 (mentioned, with excerpt) results. Used by the email digest. */
   topExcerpts: Array<{
     engine: string;
@@ -133,6 +139,14 @@ export interface RunSummary {
    * shape (same pattern as `rank`).
    */
   accuracyAlerts?: AccuracyAlert[];
+  /**
+   * One entry per cell the engine did not answer, with the adapter's error
+   * class (e.g. "HTTP 429 RESOURCE_EXHAUSTED after 3 attempts"). The cell's
+   * watchtower_results row keeps raw_response="" (the failure marker the
+   * admin board counts). Omitted when every cell was answered, so a clean
+   * run keeps its exact summary shape (same pattern as `rank`).
+   */
+  engineErrors?: Array<{ engine: string; prompt: string; error: string }>;
 }
 
 export interface PerEngineOutput {
@@ -217,6 +231,43 @@ export interface RunResult {
   mentionCount: number;
   totalPrompts: number;
   summary: RunSummary;
+}
+
+/** One (prompt, engine) cell of a run, after detection. */
+export interface CellOutput {
+  prompt: string;
+  engine: string;
+  /** The answer text; "" when the engine failed. */
+  text: string;
+  latencyMs: number;
+  detection: DetectionResult;
+  /** Set iff the engine did not answer: its error class, or "empty answer". */
+  error?: string;
+}
+
+/**
+ * Ask one engine one prompt for a subscription run and detect the mention.
+ * Batch mode lets the adapter space and retry its calls (Gemini's per-minute
+ * quota). A failed or blank answer keeps its error class instead of turning
+ * into a silent "not mentioned". Exported for tests.
+ */
+export async function queryCell(
+  adapter: EngineAdapter,
+  prompt: string,
+  brandName: string,
+  domain: string | null,
+): Promise<CellOutput> {
+  const resp = await adapter.query({ prompt, batch: true });
+  const answered = resp.ok && resp.text.trim().length > 0;
+  const text = answered ? resp.text : "";
+  return {
+    prompt,
+    engine: adapter.id,
+    text,
+    latencyMs: resp.latencyMs,
+    detection: detectMention(text, brandName, domain),
+    ...(answered ? {} : { error: resp.error?.trim() || "empty answer" }),
+  };
 }
 
 /** How a run was triggered — persisted on the `watchtower_runs.trigger` column. */
@@ -369,7 +420,8 @@ export async function getActivePromptVersionId(
  *
  * Throws iff the subscription row is missing or the DB inserts fail.
  * Engine-level errors are captured into the result row's mentioned=false +
- * raw_response="" and do not abort the run.
+ * sentiment="unknown" + raw_response="" plus the run summary's
+ * `engineErrors` / `byEngine[engine].failed`, and do not abort the run.
  */
 export async function runSubscription(
   db: Db,
@@ -432,14 +484,6 @@ export async function runSubscription(
     for (const adapter of enabledAdapters) cells.push({ prompt, adapter });
   }
 
-  type CellOutput = {
-    prompt: string;
-    engine: string;
-    text: string;
-    latencyMs: number;
-    detection: DetectionResult;
-  };
-
   const outputs: CellOutput[] = [];
   const concurrency = 4;
   let cursor = 0;
@@ -450,15 +494,7 @@ export async function runSubscription(
         const idx = cursor++;
         if (idx >= cells.length) return;
         const { prompt, adapter } = cells[idx]!;
-        const resp = await adapter.query({ prompt });
-        const detection = detectMention(resp.text, sub.brandName, sub.domain);
-        outputs.push({
-          prompt,
-          engine: adapter.id,
-          text: resp.text,
-          latencyMs: resp.latencyMs,
-          detection,
-        });
+        outputs.push(await queryCell(adapter, prompt, sub.brandName, sub.domain));
       }
     },
   );
@@ -576,23 +612,23 @@ export async function runSubscription(
   return result;
 }
 
-function buildSummary(
-  outputs: Array<{
-    prompt: string;
-    engine: string;
-    text: string;
-    latencyMs: number;
-    detection: DetectionResult;
-  }>,
+/** Pure — exported for tests. */
+export function buildSummary(
+  outputs: CellOutput[],
   enginesUsed: string[],
   skippedEngines: string[],
 ): RunSummary {
-  const byEngine: Record<string, { queried: number; mentioned: number }> = {};
-  for (const id of enginesUsed) byEngine[id] = { queried: 0, mentioned: 0 };
+  const byEngine: RunSummary["byEngine"] = {};
+  for (const id of enginesUsed) byEngine[id] = { queried: 0, mentioned: 0, failed: 0 };
+  const engineErrors: NonNullable<RunSummary["engineErrors"]> = [];
   for (const o of outputs) {
-    const e = byEngine[o.engine] ?? { queried: 0, mentioned: 0 };
+    const e = byEngine[o.engine] ?? { queried: 0, mentioned: 0, failed: 0 };
     e.queried += 1;
     if (o.detection.mentioned) e.mentioned += 1;
+    if (o.error !== undefined) {
+      e.failed += 1;
+      engineErrors.push({ engine: o.engine, prompt: o.prompt, error: o.error });
+    }
     byEngine[o.engine] = e;
   }
 
@@ -610,7 +646,12 @@ function buildSummary(
     excerpt: o.detection.excerpt!,
   }));
 
-  return { byEngine, topExcerpts, skippedEngines };
+  return {
+    byEngine,
+    topExcerpts,
+    skippedEngines,
+    ...(engineErrors.length > 0 ? { engineErrors } : {}),
+  };
 }
 
 function sentimentRank(s: Sentiment): number {
