@@ -10,7 +10,7 @@ function partnerTiers() {
   const guide = PRODUCT_GUIDES.find((g) => g.slug === "partner-network");
   if (!guide) throw new Error("partner-network guide missing");
   for (const step of guide.steps) {
-    if (step.visual.kind === "tier-cards") return step.visual.tiers;
+    if (step.visual?.kind === "tier-cards") return step.visual.tiers;
   }
   throw new Error("partner-network tier cards missing");
 }

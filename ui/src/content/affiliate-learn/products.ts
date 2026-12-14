@@ -248,9 +248,11 @@ export const PRODUCT_GUIDES: LearnGuide[] = [
         visual: {
           kind: "tier-cards",
           tiers: [
-            { name: "Proof", price: "$49/mo", blurb: "One mention per month on a partner site." },
-            { name: "Performance", price: "$149/mo", blurb: "3 mentions/mo + own microsite page." },
-            { name: "Premium", price: "$499/mo", blurb: "+ Editorial feature + inbound form." },
+            // Mention counts as on coherencedaddy.com/partners-pricing (read 2026-12-14).
+            // Microsite only for a business with no website of its own (owner decision CP7b).
+            { name: "Proof", price: "$49/mo", blurb: "2 mentions/mo + click tracking. No website of your own? We host a microsite." },
+            { name: "Performance", price: "$149/mo", blurb: "8 mentions/mo across blog and social." },
+            { name: "Premium", price: "$499/mo", blurb: "20 mentions/mo + a dedicated strategist." },
           ],
         },
         analogy: { text: "Like radio ad frequency. More spots, more ears. Same spend logic." },

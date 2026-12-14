@@ -23,11 +23,17 @@
 // full historical mention log. raw_response is DELIBERATELY excluded — it is
 // ~8KB/row of full engine output that would bloat the file and leak more than
 // the excerpt the portal already surfaces.
+//
+// `status` (2026-12-13): "answered", or "did not answer" for a cell the engine
+// did not answer (stored with raw_response "": quota, timeout, blank answer).
+// Such a cell leaves mentioned and sentiment empty instead of exporting
+// mentioned=false, so it never reads as "not mentioned". The query derives
+// the status in SQL and still never returns raw_response itself.
 // ---------------------------------------------------------------------------
 
 import type { Request, Response } from "express";
 import { Router } from "express";
-import { asc, desc, eq } from "drizzle-orm";
+import { asc, desc, eq, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   watchtowerSubscriptions,
@@ -74,6 +80,47 @@ function csvCell(value: unknown): string {
     return `"${s.replace(/"/g, '""')}"`;
   }
   return s;
+}
+
+export interface ResultsCsvRow {
+  runAt: Date;
+  runId: string;
+  trigger: string;
+  prompt: string;
+  engine: string;
+  /** False when the engine did not answer the cell (raw_response ""). */
+  answered: boolean;
+  mentioned: boolean;
+  sentiment: string | null;
+  excerpt: string | null;
+  latencyMs: number | null;
+}
+
+/** The CSV body: header + one row per cell, CRLF line endings. Pure — exported for tests. */
+export function buildResultsCsv(rows: ResultsCsvRow[]): string {
+  const header =
+    "run_at,run_id,trigger,prompt,engine,status,mentioned,sentiment,excerpt,latency_ms";
+  const lines = [header];
+  for (const r of rows) {
+    lines.push(
+      [
+        csvCell(r.runAt instanceof Date ? r.runAt.toISOString() : r.runAt),
+        csvCell(r.runId),
+        csvCell(r.trigger),
+        csvCell(r.prompt),
+        csvCell(r.engine),
+        csvCell(r.answered ? "answered" : "did not answer"),
+        // A cell the engine did not answer has no mention result at all.
+        csvCell(r.answered ? r.mentioned : null),
+        csvCell(r.answered ? r.sentiment : null),
+        csvCell(r.excerpt),
+        csvCell(r.latencyMs),
+      ].join(","),
+    );
+  }
+  // CRLF line endings per RFC 4180; trailing newline so the file is
+  // well-formed for downstream parsers.
+  return lines.join("\r\n") + "\r\n";
 }
 
 export function watchtowerExportRoutes(db: Db) {
@@ -136,17 +183,7 @@ export function watchtowerExportRoutes(db: Db) {
     if (!sub) return res.status(404).json({ error: "not_found" });
     if (!authorizeSubscriptionRead(req, res, sub.accountId ?? null)) return;
 
-    let rows: Array<{
-      runAt: Date;
-      runId: string;
-      trigger: string;
-      prompt: string;
-      engine: string;
-      mentioned: boolean;
-      sentiment: string | null;
-      excerpt: string | null;
-      latencyMs: number | null;
-    }>;
+    let rows: ResultsCsvRow[];
     try {
       // Join results → runs (results carry no timestamp of their own; the run
       // date comes from watchtower_runs.runAt). Newest run first, then engine.
@@ -158,6 +195,8 @@ export function watchtowerExportRoutes(db: Db) {
           trigger: watchtowerRuns.trigger,
           prompt: watchtowerResults.prompt,
           engine: watchtowerResults.engine,
+          // Same rule as cellAnswered(): any non-blank answer text.
+          answered: sql<boolean>`coalesce(${watchtowerResults.rawResponse} ~ '\\S', false)`,
           mentioned: watchtowerResults.mentioned,
           sentiment: watchtowerResults.sentiment,
           excerpt: watchtowerResults.excerpt,
@@ -180,27 +219,7 @@ export function watchtowerExportRoutes(db: Db) {
         .json({ error: "internal_error", detail: "could not build export" });
     }
 
-    const header =
-      "run_at,run_id,trigger,prompt,engine,mentioned,sentiment,excerpt,latency_ms";
-    const lines = [header];
-    for (const r of rows) {
-      lines.push(
-        [
-          csvCell(r.runAt instanceof Date ? r.runAt.toISOString() : r.runAt),
-          csvCell(r.runId),
-          csvCell(r.trigger),
-          csvCell(r.prompt),
-          csvCell(r.engine),
-          csvCell(r.mentioned),
-          csvCell(r.sentiment),
-          csvCell(r.excerpt),
-          csvCell(r.latencyMs),
-        ].join(","),
-      );
-    }
-    // CRLF line endings per RFC 4180; trailing newline so the file is
-    // well-formed for downstream parsers.
-    const body = lines.join("\r\n") + "\r\n";
+    const body = buildResultsCsv(rows);
 
     const today = new Date().toISOString().slice(0, 10); // YYYY-MM-DD
     res.setHeader("Content-Type", "text/csv; charset=utf-8");

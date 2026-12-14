@@ -4,13 +4,20 @@
 // Mounted at /api/watchtower by app.ts. Four routes:
 //
 //   GET  /subscriptions/:id              → subscription + last 4 runs
-//   GET  /runs/:id                       → run row + per-result detail
+//   GET  /runs/:id                       → run row + per-result detail; each
+//                                          result carries `answered` (false =
+//                                          the engine did not answer: show
+//                                          "did not answer", not "not
+//                                          mentioned")
 //   POST /subscriptions/:id/runs/manual  → customer-facing "Run now". Same
 //                                          auth as the GETs (board or owning
 //                                          portal session); non-board callers
 //                                          are rate-limited by
-//                                          checkManualRunCaps. Records the
-//                                          run with trigger='manual'.
+//                                          checkManualRunCaps; one manual run
+//                                          per subscription at a time. Answers
+//                                          202 {status:"running"} when the run
+//                                          outlasts WATCHTOWER_MANUAL_RUN_WAIT_MS.
+//                                          Records the run with trigger='manual'.
 //   POST /runs/:id/trigger-test          → INTERNAL only — runs the
 //                                          subscription that owns the run
 //                                          id (or, for now, treats :id as
@@ -44,8 +51,14 @@ import {
 } from "@paperclipai/db";
 import {
   HARD_PROMPT_CEILING,
+  MANUAL_RUN_IN_PROGRESS,
+  cellAnswered,
   checkManualRunCaps,
+  finishManualRun,
+  manualRunWaitMs,
   runSubscription,
+  startManualRun,
+  waitForManualRun,
 } from "../services/watchtower-monitor.js";
 import {
   PORTAL_SESSION_COOKIE,
@@ -364,7 +377,13 @@ export function watchtowerRoutes(db: Db) {
       .from(watchtowerResults)
       .where(eq(watchtowerResults.runId, id));
 
-    return res.json({ run, results });
+    // A cell the engine did not answer is stored with raw_response "" and
+    // mentioned=false; `answered` says which, so it is never shown as "not
+    // mentioned".
+    return res.json({
+      run,
+      results: results.map((r) => ({ ...r, answered: cellAnswered(r.rawResponse) })),
+    });
   });
 
   // -------------------- POST /runs/:id/trigger-test --------------------
@@ -413,8 +432,17 @@ export function watchtowerRoutes(db: Db) {
   // GET endpoints: a board actor, or a portal session owning the subscription.
   //
   // Non-board callers are rate-limited by `checkManualRunCaps` (1/24h + 5/30d
-  // per subscription, 50/hr global). Board actors bypass the caps — ops keeps
-  // a single "re-run" path here instead of reaching for /trigger-test.
+  // per subscription, 50/hr global, runs in progress included). Board actors
+  // bypass the caps — ops keeps a single "re-run" path here instead of
+  // reaching for /trigger-test. Everyone gets one manual run per subscription
+  // at a time.
+  //
+  // Gemini calls are spaced 6.5 s apart (2026-12-13), so a run takes about a
+  // minute to several (longer while the weekly run holds the Gemini queue).
+  // The route waits up to WATCHTOWER_MANUAL_RUN_WAIT_MS (default 20 s): a run
+  // done by then answers 200 with its result as before; a longer one answers
+  // 202 {ok:true, status:"running"} and finishes on its own, so no browser
+  // or proxy limit can cut it off. The portal shows any 2xx as "Run started".
   router.post("/subscriptions/:id/runs/manual", async (req, res) => {
     const id = req.params.id as string;
     const [sub] = await db
@@ -426,27 +454,43 @@ export function watchtowerRoutes(db: Db) {
     if (!authorizeSubscriptionRead(req, res, sub.accountId ?? null)) return;
     if (!requireNonImpersonating(req, res)) return;
 
+    const refuse = (cap: { code: string; detail: string; retryAfterSeconds: number }) => {
+      res.setHeader("Retry-After", String(cap.retryAfterSeconds));
+      return res.status(429).json({
+        error: cap.code,
+        detail: cap.detail,
+        retryAfterSeconds: cap.retryAfterSeconds,
+      });
+    };
+
     if (req.actor?.type !== "board") {
       const cap = await checkManualRunCaps(db, id);
-      if (!cap.ok) {
-        res.setHeader("Retry-After", String(cap.retryAfterSeconds));
-        return res.status(429).json({
-          error: cap.code,
-          detail: cap.detail,
-          retryAfterSeconds: cap.retryAfterSeconds,
-        });
-      }
+      if (!cap.ok) return refuse(cap);
+    }
+    // No await between the cap check and this claim.
+    if (!startManualRun(id)) return refuse(MANUAL_RUN_IN_PROGRESS);
+
+    const run = runSubscription(db, id, { trigger: "manual" }).finally(() => finishManualRun(id));
+    const outcome = await waitForManualRun(run, manualRunWaitMs());
+
+    if (outcome.status === "running") {
+      run.then(
+        (result) =>
+          logger.info(
+            { subscriptionId: id, runId: result.runId },
+            "watchtower: manual run finished after its 202",
+          ),
+        (err: unknown) =>
+          logger.warn(
+            { err: err instanceof Error ? err.message : String(err), subscriptionId: id },
+            "watchtower: manual run failed after its 202",
+          ),
+      );
+      return res.status(202).json({ ok: true, status: "running" });
     }
 
-    try {
-      const result = await runSubscription(db, id, { trigger: "manual" });
-      return res.json({
-        ok: true,
-        runId: result.runId,
-        mentionCount: result.mentionCount,
-        totalPrompts: result.totalPrompts,
-      });
-    } catch (err) {
+    if (outcome.status === "failed") {
+      const err = outcome.error;
       const message = err instanceof Error ? err.message : String(err);
       logger.warn(
         { err: message, subscriptionId: id },
@@ -454,6 +498,14 @@ export function watchtowerRoutes(db: Db) {
       );
       return res.status(500).json({ error: "run_failed", detail: message });
     }
+
+    const result = outcome.value;
+    return res.json({
+      ok: true,
+      runId: result.runId,
+      mentionCount: result.mentionCount,
+      totalPrompts: result.totalPrompts,
+    });
   });
 
   return router;

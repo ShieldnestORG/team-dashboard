@@ -18,7 +18,10 @@
 //     MAX_ATTEMPTS, waiting RetryInfo.retryDelay (or Retry-After, or a 2 s/4 s
 //     backoff), never more than MAX_RETRY_DELAY_MS per wait; a per-day quota
 //     429 is not retried (it resets at midnight Pacific);
-//   * a 429 pauses every pending batch call for the delay Google asked for.
+//   * a 429 pauses every pending batch call for the delay Google asked for;
+//   * after a per-day quota 429 the rest of that run's Gemini cells (`q.run`)
+//     are not sent: each fails at once with the reason, so the run still
+//     records them as failures (no calls that cannot succeed before midnight).
 // The public one-shot (answer-check) leaves `batch` unset: one attempt, no
 // waiting, so a visitor is never held behind the weekly queue.
 //
@@ -143,6 +146,8 @@ type Attempt =
       status?: number;
       delayMs?: number;
       is429?: boolean;
+      /** A per-day quota 429: nothing more will succeed today. */
+      daily?: boolean;
     };
 
 async function attemptOnce(apiKey: string, model: string, prompt: string): Promise<Attempt> {
@@ -186,6 +191,7 @@ async function attemptOnce(apiKey: string, model: string, prompt: string): Promi
         status: res.status,
         delayMs,
         is429: res.status === 429,
+        daily,
       };
     }
 
@@ -253,12 +259,26 @@ export const geminiAdapter: EngineAdapter = {
       };
     }
 
+    // The run's per-day quota is used up: fail at once, before waiting for a
+    // slot and again after it (a cell may have been queued when it ran out).
+    const notSent = (): EngineResponse | null =>
+      q.run?.exhausted
+        ? { text: "", latencyMs: 0, ok: false, error: `${q.run.exhausted} used up earlier in this run (not sent)` }
+        : null;
+
     let attempts = 0;
     for (;;) {
       attempts += 1;
-      if (q.batch) await takeBatchSlot();
+      if (q.batch) {
+        const before = notSent();
+        if (before) return before;
+        await takeBatchSlot();
+        const after = notSent();
+        if (after) return after;
+      }
       const a = await attemptOnce(apiKey, model, q.prompt);
       if (a.kind === "answer") return a.resp;
+      if (a.daily && q.run) q.run.exhausted = "daily quota";
 
       const delayMs = a.delayMs ?? BACKOFF_BASE_MS * 2 ** (attempts - 1);
       const waitable = delayMs <= MAX_RETRY_DELAY_MS;

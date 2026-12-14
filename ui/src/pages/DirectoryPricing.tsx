@@ -255,10 +255,11 @@ export function DirectoryPricing() {
 
         <Card className="border-muted bg-muted/30">
           <CardContent className="pt-5">
-            <p className="text-sm font-medium">Want a full partner microsite?</p>
+            <p className="text-sm font-medium">Want AI-driven content about your business?</p>
             <p className="mt-1 text-sm text-muted-foreground">
               The Partner Network drives real traffic to local and digital businesses through
-              AI-generated content and redirect tracking.
+              AI-generated content and redirect tracking. A business with no website of its own
+              also gets a partner microsite.
             </p>
             <a
               href="mailto:hello@coherencedaddy.com?subject=Partner%20Network%20Inquiry"

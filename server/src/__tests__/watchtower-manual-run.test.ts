@@ -75,9 +75,11 @@ async function insertRun(
 describe("manual run in progress", () => {
   it("one subscription holds one manual-run slot at a time", () => {
     const sub = randomUUID();
+    const other = randomUUID();
     expect(startManualRun(sub)).toBe(true);
     expect(startManualRun(sub)).toBe(false);
-    expect(startManualRun(randomUUID())).toBe(true);
+    expect(startManualRun(other)).toBe(true);
+    finishManualRun(other);
     finishManualRun(sub);
     expect(startManualRun(sub)).toBe(true);
     finishManualRun(sub);

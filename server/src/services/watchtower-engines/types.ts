@@ -16,6 +16,17 @@ export interface EngineQuery {
    *  with a bounded backoff. Unset for the public one-shot (answer-check):
    *  one fast attempt. Adapters without quota trouble may ignore it. */
   batch?: boolean;
+  /** Batch runs only: state shared by every cell of ONE engine in ONE run
+   *  (runSubscription makes one per engine per run). An adapter that hits a
+   *  limit that will not lift during the run (Gemini's per-day quota) sets
+   *  `exhausted`; the run's later cells of that engine read it and fail at
+   *  once, without calling the API. Unset for the public one-shot. */
+  run?: EngineRunState;
+}
+
+export interface EngineRunState {
+  /** Set by the adapter when it must not be called again in this run: why. */
+  exhausted?: string;
 }
 
 export interface EngineResponse {

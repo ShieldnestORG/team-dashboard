@@ -65,7 +65,9 @@ fi
 # 2026-11 (plan docs/plans/2026-10-15-move-database-neon-to-vps4.md, branch docs/db-move-neon-to-vps4): production's database moved from Neon to
 # Postgres on VPS4. A Neon URL now names the retired copy, so migrating it would leave production untouched while
 # saying "done". Refuse it. VPS4's database listens on its loopback only: reach it through an SSH tunnel.
-case "$DATABASE_URL" in
+# Host names are case-insensitive, so compare in lower case (an upper-case Neon host got past this until 2026-12-13).
+db_url_lower=$(printf '%s' "$DATABASE_URL" | tr '[:upper:]' '[:lower:]')
+case "$db_url_lower" in
   *neon.tech*)
     echo "❌ predeploy: DATABASE_URL points at Neon, which is no longer production"
     echo "   Production's database is on $EXPECTED_VPS_LABEL. Open a tunnel and point DATABASE_URL at it:"

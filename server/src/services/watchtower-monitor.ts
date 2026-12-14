@@ -31,7 +31,11 @@ import {
   watchtowerPromptVersions,
 } from "@paperclipai/db";
 import { logger } from "../middleware/logger.js";
-import { ALL_ENGINES, type EngineAdapter } from "./watchtower-engines/index.js";
+import {
+  ALL_ENGINES,
+  type EngineAdapter,
+  type EngineRunState,
+} from "./watchtower-engines/index.js";
 import { runRankCheck, type RankEntry } from "./watchtower-rank.js";
 import {
   judgeRunAccuracy,
@@ -246,18 +250,39 @@ export interface CellOutput {
 }
 
 /**
+ * Did the engine answer this stored cell? A failed cell is stored with
+ * raw_response = "" (queryCell below), so an empty or blank raw_response is a
+ * cell the engine did not answer: show it as "did not answer", never as "not
+ * mentioned". Used by the run API (`answered`) and the CSV export (`status`).
+ */
+export function cellAnswered(rawResponse: string | null | undefined): boolean {
+  return (rawResponse ?? "").trim().length > 0;
+}
+
+/**
  * Ask one engine one prompt for a subscription run and detect the mention.
  * Batch mode lets the adapter space and retry its calls (Gemini's per-minute
  * quota). A failed or blank answer keeps its error class instead of turning
- * into a silent "not mentioned". Exported for tests.
+ * into a silent "not mentioned". `runState` (one per run) gives every cell of
+ * an engine the same EngineRunState, so an adapter can stop sending for the
+ * rest of the run (Gemini's per-day quota). Exported for tests.
  */
 export async function queryCell(
   adapter: EngineAdapter,
   prompt: string,
   brandName: string,
   domain: string | null,
+  runState?: Map<string, EngineRunState>,
 ): Promise<CellOutput> {
-  const resp = await adapter.query({ prompt, batch: true });
+  let run: EngineRunState | undefined;
+  if (runState) {
+    run = runState.get(adapter.id);
+    if (!run) {
+      run = {};
+      runState.set(adapter.id, run);
+    }
+  }
+  const resp = await adapter.query({ prompt, batch: true, ...(run ? { run } : {}) });
   const answered = resp.ok && resp.text.trim().length > 0;
   const text = answered ? resp.text : "";
   return {
@@ -293,7 +318,8 @@ export interface RunSubscriptionOpts {
 // ---------------------------------------------------------------------------
 // Manual "Run now" rate limits — audit V2 blocker #3.
 //
-// Three caps, all DB-counted (no Redis in this repo). Enforced by
+// Three caps, DB-counted (no Redis in this repo), plus the manual runs still
+// in progress in this process (since 2026-12-13). Enforced by
 // `checkManualRunCaps` at POST /api/watchtower/subscriptions/:id/runs/manual.
 // ---------------------------------------------------------------------------
 
@@ -308,6 +334,67 @@ export type ManualRunCapResult =
   | { ok: true }
   | { ok: false; code: string; detail: string; retryAfterSeconds: number };
 
+// Manual runs in progress, by subscription id. A run in progress counts
+// toward the caps: since Gemini calls are spaced (2026-12-13) a manual run
+// takes about a minute to several, and the DB caps only see FINISHED runs (the
+// run row is written at the end), so a retry during a long run started a
+// second paid run. In-process state: production runs one server process; a
+// restart drops the run and its slot together.
+const manualRunsInProgress = new Set<string>();
+
+/** Claim the subscription's manual-run slot; false when a manual run of it is already in progress. */
+export function startManualRun(subscriptionId: string): boolean {
+  if (manualRunsInProgress.has(subscriptionId)) return false;
+  manualRunsInProgress.add(subscriptionId);
+  return true;
+}
+
+/** Free the slot when the run ends, whether it succeeded or failed. */
+export function finishManualRun(subscriptionId: string): void {
+  manualRunsInProgress.delete(subscriptionId);
+}
+
+/** The refusal for a second manual run while the first is still running. */
+export const MANUAL_RUN_IN_PROGRESS: Extract<ManualRunCapResult, { ok: false }> = {
+  ok: false,
+  code: "manual_run_in_progress",
+  detail:
+    "A run for this subscription is already in progress. Its results appear on your dashboard when it finishes.",
+  retryAfterSeconds: 5 * 60,
+};
+
+/**
+ * How long "Run now" waits for the run before answering 202 "running" and
+ * letting it finish on its own (WATCHTOWER_MANUAL_RUN_WAIT_MS, default 20 s).
+ */
+export function manualRunWaitMs(): number {
+  const raw = process.env.WATCHTOWER_MANUAL_RUN_WAIT_MS?.trim();
+  const n = raw ? Number(raw) : NaN;
+  return Number.isFinite(n) && n >= 0 ? n : 20_000;
+}
+
+/** Settle within `waitMs`: the run's result, its error, or "running". */
+export async function waitForManualRun<T>(
+  run: Promise<T>,
+  waitMs: number,
+): Promise<{ status: "done"; value: T } | { status: "failed"; error: unknown } | { status: "running" }> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<{ status: "running" }>((resolve) => {
+    timer = setTimeout(() => resolve({ status: "running" }), waitMs);
+  });
+  try {
+    return await Promise.race([
+      run.then(
+        (value) => ({ status: "done" as const, value }),
+        (error: unknown) => ({ status: "failed" as const, error }),
+      ),
+      timeout,
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Check whether a subscription is allowed to trigger a manual run right now.
  *
@@ -317,17 +404,22 @@ export type ManualRunCapResult =
  *   2. per-subscription / 30d   → 429 manual_run_monthly_cap
  *   3. global / 1h              → 429 manual_runs_global_cap
  *
- * NOTE: this is check-then-act, and `runSubscription` only writes its run
- * row after the (~20s) engine fan-out completes. Two clicks inside that
- * window can both pass — worst case is one extra paid run. The monthly and
- * global caps are the real backstops; precise per-second enforcement is
- * deferred (would need the Redis counter the V2 spec describes).
+ * A manual run still in progress counts too (`startManualRun`): while one runs
+ * for this subscription the answer is `manual_run_in_progress`, and every run
+ * in progress counts toward the global hourly cap. `runSubscription` only
+ * writes its run row when the fan-out completes, which now takes minutes;
+ * until 2026-12-13 this note said two clicks inside that window "can both
+ * pass — worst case is one extra paid run". The route claims the slot right
+ * after this check, with no await in between, so two requests cannot both
+ * start a run of one subscription in this process.
  */
 export async function checkManualRunCaps(
   db: Db,
   subscriptionId: string,
   now: Date = new Date(),
 ): Promise<ManualRunCapResult> {
+  if (manualRunsInProgress.has(subscriptionId)) return MANUAL_RUN_IN_PROGRESS;
+
   const HOUR = 60 * 60 * 1000;
   const dayAgo = new Date(now.getTime() - 24 * HOUR);
   const monthAgo = new Date(now.getTime() - 30 * 24 * HOUR);
@@ -379,7 +471,7 @@ export async function checkManualRunCaps(
       gte(watchtowerRuns.runAt, hourAgo),
     ),
   );
-  if (global >= MANUAL_RUN_GLOBAL_HOURLY_CAP) {
+  if (global + manualRunsInProgress.size >= MANUAL_RUN_GLOBAL_HOURLY_CAP) {
     return {
       ok: false,
       code: "manual_runs_global_cap",
@@ -487,6 +579,9 @@ export async function runSubscription(
   const outputs: CellOutput[] = [];
   const concurrency = 4;
   let cursor = 0;
+  // One EngineRunState per engine for this run: after Gemini's per-day quota
+  // the run's remaining Gemini cells are failed without a call.
+  const runState = new Map<string, EngineRunState>();
 
   const workers = Array.from({ length: Math.min(concurrency, cells.length || 1) }).map(
     async () => {
@@ -494,7 +589,7 @@ export async function runSubscription(
         const idx = cursor++;
         if (idx >= cells.length) return;
         const { prompt, adapter } = cells[idx]!;
-        outputs.push(await queryCell(adapter, prompt, sub.brandName, sub.domain));
+        outputs.push(await queryCell(adapter, prompt, sub.brandName, sub.domain, runState));
       }
     },
   );
