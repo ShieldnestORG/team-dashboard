@@ -27,8 +27,27 @@ until they ship to production.
 - `invoice.paid` on a partner subscription sets `currentPeriodEnd` from the subscription line's `period.end` (was
   `invoice.period_end`, which is the payment day on a first invoice). With no such line in the payload it keeps the
   stored value.
-- `PUT /api/partners/:slug` refuses a `featuredOrder` outside the Postgres `integer` range (or not a whole number)
-  with a 400 instead of a 500; the listing card allows 1 to 2147483647.
+- `PUT /api/partners/:slug` refuses a `featuredOrder` that is not a whole number from 1 to 2147483647 with a 400
+  instead of a 500 (zero and negatives too: the featured list sorts by it, ascending), like the listing card. The
+  card shows the server's message when a save is refused.
+- Recurring partner commissions take `periodStart` / `periodEnd` from the invoice's subscription line (was
+  `invoice.period_*`, the month before on a renewal; the leaderboard groups commissions by `periodStart`).
+- A deleted partner subscription sets the partner `churned` (was `trial`, which kept a cancelled partner listed).
+  Only the row holding that subscription id changes; partners listed by hand without a subscription stay.
+- `charge.refunded` reaches the partner handler (a refund's Charge has no partner metadata) and finds the invoice
+  through its InvoicePayment (Stripe 2025-03-31.basil removed `charge.invoice`), so a refund reverses, or flags for
+  clawback, that invoice's commission. **Owner step:** check that the `/api/stripe/webhook` endpoint in Stripe
+  lists `charge.refunded`, and add it if not (docs/deploy/stripe-runbook.md).
+- Stripe 2025-03-31.basil readers in one place (`server/src/services/stripe-shapes.ts`): subscription period from
+  `items.data[]`, invoice subscription from `parent.subscription_details`, paid period from the invoice's subscription
+  line; used by directory listings, Intel API billing, CreditScore, bundles, the University voice add-on, the portal
+  University cancel (which answered 500 for a cancel Stripe had applied) and university-admin.
+- `GET /api/partner-directory/featured` returns up to 200 partners (was 20, so later partners had no profile page or
+  sitemap entry); `GET /api/partner-directory` gives `updatedAt`; partner click counts (board metrics and the
+  partner dashboard) leave out `visitor_type = 'agent'` clicks.
+- `scripts/predeploy.sh` refuses a Neon `DATABASE_URL` (production's database is on VPS4 since 2026-11-03; guard
+  from local commit 6c3306f7) and prints the real deploy step: fast-forward to `origin/master`, check HEAD, rollback
+  tag, `docker compose up -d --build --no-deps server`. `docs/deploy/production.md` and `CLAUDE.md` say the same.
 
 ### Branded emails — team-dashboard mail moves onto the house email look (2026-11-21, DEV-141)
 

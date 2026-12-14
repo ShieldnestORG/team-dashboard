@@ -31,7 +31,16 @@ background). `featuredOrder` is an `integer` column: the PUT refuses values outs
 
 On `invoice.paid` the partner handler takes `currentPeriodEnd` from the invoice line of the subscription item
 (`lines.data[].period.end`), never from `invoice.period_end`, which Stripe defines as the last time items can be added
-to the invoice (the payment day on a first invoice).
+to the invoice (the payment day on a first invoice). Recurring commissions take their period from the same line.
+
+When the subscription is deleted (`customer.subscription.deleted`), the partner row holding that subscription id is set
+`churned`, which takes it off every public list, the `/go` redirect and the content crons (they show `active` or
+`trial` only). `featured` is kept, so a new checkout lists the partner again. Partners listed by hand with no
+subscription are never matched.
+
+A refund (`charge.refunded`) reverses that invoice's commission, or flags it `clawed_back` when it was already paid.
+The Charge names its invoice only through an InvoicePayment since Stripe 2025-03-31.basil, so the handler looks it up.
+The `/api/stripe/webhook` endpoint must list `charge.refunded` among its events (an owner step in Stripe).
 
 The marketing/directory landing at `partners.coherencedaddy.com` (featured partners grid, how-it-works) is served from **coherencedaddy-landing** via Next.js middleware rewrite to `/partners-home/*` — NOT from team-dashboard.
 
