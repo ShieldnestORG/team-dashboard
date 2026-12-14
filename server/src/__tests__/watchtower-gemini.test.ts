@@ -272,6 +272,17 @@ describe("gemini adapter — a per-day quota ends the run's Gemini calls", () =>
     expect(second.error).toContain("not sent");
   });
 
+  it("a cell of a run whose quota is used up does not wait for a slot either", async () => {
+    process.env.WATCHTOWER_GEMINI_MIN_INTERVAL_MS = "5000";
+    const run: EngineRunState = {};
+    mockFetchSequence([() => quota429(PER_DAY)]);
+    await geminiAdapter.query({ prompt: "a", batch: true, run });
+    waits = [];
+    const second = await geminiAdapter.query({ prompt: "b", batch: true, run });
+    expect(second.error).toContain("not sent");
+    expect(waits).toEqual([]);
+  });
+
   it("another run still asks: the stop is per run", async () => {
     const fetchFn = mockFetchSequence([() => quota429(PER_DAY), () => OK("other run answer")]);
     await geminiAdapter.query({ prompt: "a", batch: true, run: {} });
