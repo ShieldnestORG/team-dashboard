@@ -40,14 +40,20 @@ function isSafeHttpUrl(value: unknown): boolean {
 }
 
 // `featured_order` is a Postgres `integer` column (packages/db/src/schema/
-// partners.ts): outside its range the database write throws and the route
-// answered 500. Null clears it.
-const PG_INTEGER_MIN = -2147483648;
-const PG_INTEGER_MAX = 2147483647;
+// partners.ts): above its range the database write throws and the route
+// answered 500. The featured list sorts by it ascending, so zero or a negative
+// number would put a partner ahead of everyone; like the listing card
+// (ui/src/lib/partner-listing.ts), only 1 and up. Null clears it.
+const FEATURED_ORDER_MAX = 2147483647;
 function isFeaturedOrder(value: unknown): boolean {
   if (value === null) return true;
-  return typeof value === "number" && Number.isInteger(value) && value >= PG_INTEGER_MIN && value <= PG_INTEGER_MAX;
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= FEATURED_ORDER_MAX;
 }
+
+// A partner's click counts leave out clicks from AI crawlers and bots
+// (visitor_type 'agent', set by routes/partner-go.ts). NULL and 'unknown'
+// rows still count.
+const notAgentClick = sql`${partnerClicks.visitorType} is distinct from 'agent'`;
 
 export function partnerRoutes(db: Db): Router {
   const router = Router();
@@ -430,7 +436,7 @@ export function partnerRoutes(db: Db): Router {
       }
       if ("featuredOrder" in body && !isFeaturedOrder(body.featuredOrder)) {
         res.status(400).json({
-          error: `featuredOrder must be a whole number from ${PG_INTEGER_MIN} to ${PG_INTEGER_MAX}, or null to clear it`,
+          error: `Featured order must be a whole number from 1 to ${FEATURED_ORDER_MAX}, or null to clear it.`,
         });
         return;
       }
@@ -763,7 +769,7 @@ export function partnerRoutes(db: Db): Router {
         db
           .select({ total: count() })
           .from(partnerClicks)
-          .where(eq(partnerClicks.partnerSlug, slug)),
+          .where(and(eq(partnerClicks.partnerSlug, slug), notAgentClick)),
         db
           .select({
             date: sql<string>`date_trunc('day', ${partnerClicks.clickedAt})::date::text`,
@@ -774,6 +780,7 @@ export function partnerRoutes(db: Db): Router {
             and(
               eq(partnerClicks.partnerSlug, slug),
               gte(partnerClicks.clickedAt, thirtyDaysAgo),
+              notAgentClick,
             ),
           )
           .groupBy(sql`date_trunc('day', ${partnerClicks.clickedAt})`)
@@ -784,7 +791,7 @@ export function partnerRoutes(db: Db): Router {
             count: count(),
           })
           .from(partnerClicks)
-          .where(eq(partnerClicks.partnerSlug, slug))
+          .where(and(eq(partnerClicks.partnerSlug, slug), notAgentClick))
           .groupBy(partnerClicks.sourceType),
       ]);
 
@@ -834,7 +841,7 @@ export function partnerRoutes(db: Db): Router {
         db
           .select({ total: count() })
           .from(partnerClicks)
-          .where(eq(partnerClicks.partnerSlug, slug)),
+          .where(and(eq(partnerClicks.partnerSlug, slug), notAgentClick)),
         db
           .select({
             date: sql<string>`date_trunc('day', ${partnerClicks.clickedAt})::date::text`,
@@ -845,6 +852,7 @@ export function partnerRoutes(db: Db): Router {
             and(
               eq(partnerClicks.partnerSlug, slug),
               gte(partnerClicks.clickedAt, thirtyDaysAgo),
+              notAgentClick,
             ),
           )
           .groupBy(sql`date_trunc('day', ${partnerClicks.clickedAt})`)
@@ -855,7 +863,7 @@ export function partnerRoutes(db: Db): Router {
             count: count(),
           })
           .from(partnerClicks)
-          .where(eq(partnerClicks.partnerSlug, slug))
+          .where(and(eq(partnerClicks.partnerSlug, slug), notAgentClick))
           .groupBy(partnerClicks.sourceType),
       ]);
 
@@ -918,6 +926,8 @@ export function partnerDirectoryRoutes(db: Db): Router {
           contentMentions: partnerCompanies.contentMentions,
           featured: partnerCompanies.featured,
           featuredOrder: partnerCompanies.featuredOrder,
+          // For the partners site's sitemap lastModified.
+          updatedAt: partnerCompanies.updatedAt,
         })
         .from(partnerCompanies)
         .where(and(...conditions))
@@ -959,7 +969,10 @@ export function partnerDirectoryRoutes(db: Db): Router {
           ),
         )
         .orderBy(asc(partnerCompanies.featuredOrder))
-        .limit(20);
+        // The partners site builds a profile page and a sitemap entry from
+        // this list, so a cap of 20 left later partners without either. Same
+        // cap as the full list above.
+        .limit(200);
 
       res.json({ partners });
     } catch (err) {

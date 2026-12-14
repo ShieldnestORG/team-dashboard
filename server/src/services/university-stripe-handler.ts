@@ -53,6 +53,7 @@ import { logActivity } from "./activity-log.js";
 import { issueService } from "./issues.js";
 import { sendCreditscoreEmail } from "./creditscore-email-callback.js";
 import { sendBrevoEmail } from "./brevo.js";
+import { subscriptionPeriod, type StripeSubscriptionPeriodLike } from "./stripe-shapes.js";
 import {
   UNIVERSITY_LOGIN_URL,
   UNIVERSITY_LESSON_URL,
@@ -804,16 +805,11 @@ export interface VoiceAddonCheckoutSession {
   client_reference_id?: string | null;
 }
 
-export interface VoiceAddonSubscription {
+// The period sits on the items since Stripe 2025-03-31.basil
+// (`items.data[].current_period_end`); before, on the subscription.
+export interface VoiceAddonSubscription extends StripeSubscriptionPeriodLike {
   id: string;
   status: string;
-  current_period_end?: number | null;
-}
-
-function fromUnixSeconds(secs: number | null | undefined): Date | null {
-  return typeof secs === "number" && Number.isFinite(secs)
-    ? new Date(secs * 1000)
-    : null;
 }
 
 // True when this Stripe subscription id belongs to a voice add-on row. The
@@ -925,7 +921,7 @@ export async function handleVoiceAddonSubscriptionUpdated(
     return { matched: existing.length };
   }
 
-  const currentPeriodEnd = fromUnixSeconds(sub.current_period_end);
+  const currentPeriodEnd = subscriptionPeriod(sub).end;
   const updated = await db
     .update(universityVoiceAddons)
     .set({ status, currentPeriodEnd, updatedAt: new Date() })
@@ -947,7 +943,7 @@ export async function handleVoiceAddonSubscriptionDeleted(
   db: Db,
   sub: VoiceAddonSubscription,
 ): Promise<{ matched: number }> {
-  const currentPeriodEnd = fromUnixSeconds(sub.current_period_end);
+  const currentPeriodEnd = subscriptionPeriod(sub).end;
   const updated = await db
     .update(universityVoiceAddons)
     .set({ status: "canceled", currentPeriodEnd, updatedAt: new Date() })

@@ -7,6 +7,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { partnersApi, type Partner } from "../api/partners";
+import { ApiError } from "../api/client";
 import { useToast } from "../context/ToastContext";
 import {
   listingFormFromPartner,
@@ -44,8 +45,15 @@ export function PartnerListingCard({ partner }: { partner: PartnerListingFields 
       queryClient.invalidateQueries({ queryKey: ["partners"] });
       pushToast({ title: "Listing saved", tone: "success" });
     },
-    onError: () => {
-      pushToast({ title: "Could not save the listing", body: "Nothing was changed. Try again.", tone: "error" });
+    onError: (err) => {
+      // A refusal (4xx) carries the server's reason, which trying again cannot
+      // fix; a server or network failure gets the general message.
+      const refused = err instanceof ApiError && err.status >= 400 && err.status < 500;
+      pushToast({
+        title: "Could not save the listing",
+        body: refused ? err.message : "Nothing was changed. Try again.",
+        tone: "error",
+      });
     },
   });
 

@@ -58,6 +58,7 @@ import {
   stripeRequest,
   universityStripeKey,
 } from "../services/stripe-client.js";
+import { subscriptionPeriod, type StripeSubscriptionPeriodLike } from "../services/stripe-shapes.js";
 
 // Hard cap on the member-list query. Pagination is deferred; we surface
 // `truncated: true` so a big day doesn't silently swallow rows. Mirrors
@@ -218,10 +219,7 @@ export function universityAdminRoutes(db: Db) {
   } | null> {
     if (!stripeConfigured() || !stripeSubscriptionId) return null;
     try {
-      const live = await stripeRequest<{
-        cancel_at_period_end?: boolean;
-        current_period_end?: number;
-      }>(
+      const live = await stripeRequest<StripeSubscriptionPeriodLike & { cancel_at_period_end?: boolean }>(
         "GET",
         `/subscriptions/${stripeSubscriptionId}`,
         undefined,
@@ -229,9 +227,7 @@ export function universityAdminRoutes(db: Db) {
       );
       return {
         cancelAtPeriodEnd: live.cancel_at_period_end === true,
-        currentPeriodEnd: live.current_period_end
-          ? new Date(live.current_period_end * 1000)
-          : null,
+        currentPeriodEnd: subscriptionPeriod(live).end,
       };
     } catch (err) {
       logger.warn(
@@ -563,7 +559,7 @@ export function universityAdminRoutes(db: Db) {
       if (!resolved) return;
       const { member, subId } = resolved;
 
-      const updated = await stripeRequest<{ current_period_end?: number }>(
+      const updated = await stripeRequest<StripeSubscriptionPeriodLike>(
         "POST",
         `/subscriptions/${subId}`,
         { cancel_at_period_end: true },
@@ -592,9 +588,7 @@ export function universityAdminRoutes(db: Db) {
         ok: true,
         member: summary,
         message: "Cancellation scheduled at period end",
-        accessUntil: updated.current_period_end
-          ? new Date(updated.current_period_end * 1000).toISOString()
-          : null,
+        accessUntil: subscriptionPeriod(updated).end?.toISOString() ?? null,
       });
     } catch (err) {
       logger.error({ err, memberId }, "university-admin: cancel failed");

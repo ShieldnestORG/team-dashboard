@@ -8,6 +8,7 @@ import {
 import { stripeRequest, verifyStripeSignature } from "./stripe-client.js";
 import { logger } from "../middleware/logger.js";
 import { linkStripeCustomerToAccount } from "./customer-account-linker.js";
+import { subscriptionPeriod, type StripeSubscriptionPeriodLike } from "./stripe-shapes.js";
 
 type CreditscoreTier = "report" | "starter" | "growth" | "pro";
 
@@ -287,18 +288,17 @@ export function bundleEntitlementsService(db: Db) {
     }
 
     if (event.type === "customer.subscription.updated") {
-      const sub = event.data.object as {
+      const sub = event.data.object as StripeSubscriptionPeriodLike & {
         id: string;
         status: string;
-        current_period_start?: number;
-        current_period_end?: number;
       };
+      const period = subscriptionPeriod(sub);
       await db
         .update(bundleSubscriptions)
         .set({
           status: sub.status === "active" ? "active" : sub.status === "past_due" ? "past_due" : "canceled",
-          currentPeriodStart: sub.current_period_start ? new Date(sub.current_period_start * 1000) : undefined,
-          currentPeriodEnd: sub.current_period_end ? new Date(sub.current_period_end * 1000) : undefined,
+          currentPeriodStart: period.start ?? undefined,
+          currentPeriodEnd: period.end ?? undefined,
           updatedAt: new Date(),
         })
         .where(eq(bundleSubscriptions.stripeSubscriptionId, sub.id));
