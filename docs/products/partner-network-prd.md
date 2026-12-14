@@ -25,7 +25,13 @@ checkout lands on the same `/partner-dashboard/{slug}?token=…` page (it used t
 and it refuses a tier other than proof, performance or premium instead of billing it as Proof.
 
 The admin partner page's CRM tab has a **Public listing** card for `featured`, `featuredOrder`, `tagline` and `logoUrl`
-(saved through `PUT /api/partners/:slug`). Paying never sets `featured`; someone sets it here.
+(saved through `PUT /api/partners/:slug`). Paying never sets `featured`; someone sets it here. The card sends only the
+fields the person changed and refills the others when the partner row changes (onboarding writes `tagline` in the
+background). `featuredOrder` is an `integer` column: the PUT refuses values outside its range with a 400.
+
+On `invoice.paid` the partner handler takes `currentPeriodEnd` from the invoice line of the subscription item
+(`lines.data[].period.end`), never from `invoice.period_end`, which Stripe defines as the last time items can be added
+to the invoice (the payment day on a first invoice).
 
 The marketing/directory landing at `partners.coherencedaddy.com` (featured partners grid, how-it-works) is served from **coherencedaddy-landing** via Next.js middleware rewrite to `/partners-home/*` — NOT from team-dashboard.
 

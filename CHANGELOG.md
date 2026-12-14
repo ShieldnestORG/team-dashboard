@@ -22,7 +22,13 @@ until they ship to production.
 - Watchtower checkout refuses prompts whose JSON is over 490 characters with a plain 400 (was: cut, then the
   subscription was created with zero prompts) and answers `checkoutUrl` as well as `url`.
 - Admin partner page: new **Public listing** card (featured, featured order, tagline, logo address) saving through
-  `PUT /api/partners/:slug`.
+  `PUT /api/partners/:slug`. It sends only the fields the person changed and refills the others when the partner row
+  changes, so a tagline written by onboarding after the card opened is not wiped.
+- `invoice.paid` on a partner subscription sets `currentPeriodEnd` from the subscription line's `period.end` (was
+  `invoice.period_end`, which is the payment day on a first invoice). With no such line in the payload it keeps the
+  stored value.
+- `PUT /api/partners/:slug` refuses a `featuredOrder` outside the Postgres `integer` range (or not a whole number)
+  with a 400 instead of a 500; the listing card allows 1 to 2147483647.
 
 ### Branded emails — team-dashboard mail moves onto the house email look (2026-11-21, DEV-141)
 
