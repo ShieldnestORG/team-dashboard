@@ -133,8 +133,26 @@ describe("partner webhook routing", () => {
     expect(pu[0].set.subscriptionStatus).toBe("past_due");
   });
 
-  it("routes a paid renewal (dahlia invoice shape) to the partner handler and keeps the period end", async () => {
-    const periodEnd = 1_800_000_000;
+  // The paid period end comes from the invoice line of the subscription item:
+  // Stripe documents `invoice.period_end` as "the latest timestamp at which
+  // invoice items can be associated with this invoice" and says to "use the
+  // line item period to get the service period for each price"; the line's
+  // `period` is, "for subscription line items, ... the subscription period"
+  // (docs.stripe.com/api/invoices/object, /api/invoice-line-item/object).
+  // On a first invoice `period_end` is the payment day, so the old code made
+  // the admin "Period ends" line show today (review of 2026-12-13).
+  const PAID_AT = 1_797_400_000;
+  const PERIOD_END = 1_800_000_000;
+  const subscriptionLine = (subscription: string, end: number) => ({
+    object: "line_item",
+    parent: {
+      type: "subscription_item_details",
+      subscription_item_details: { subscription, subscription_item: "si_1", proration: false },
+    },
+    period: { start: PAID_AT, end },
+  });
+
+  it("routes a paid renewal (dahlia invoice shape) to the partner handler; period end from the subscription line", async () => {
     const { db, updates } = dbStub((i) =>
       i === 0 ? [{ id: "p-1", currentPeriodEnd: null, convertedAt: null }] : [],
     );
@@ -144,7 +162,9 @@ describe("partner webhook routing", () => {
       metadata: {},
       billing_reason: "subscription_cycle",
       amount_paid: 14900,
-      period_end: periodEnd,
+      period_start: PAID_AT - 2_592_000,
+      period_end: PAID_AT,
+      lines: { object: "list", data: [subscriptionLine("sub_1", PERIOD_END)], has_more: false },
       parent: {
         type: "subscription_details",
         subscription_details: { subscription: "sub_1", metadata: PARTNER_META },
@@ -155,7 +175,102 @@ describe("partner webhook routing", () => {
     const pu = partnerUpdates(updates);
     expect(pu).toHaveLength(1);
     expect(pu[0].set.subscriptionStatus).toBe("active");
-    expect((pu[0].set.currentPeriodEnd as Date).getTime()).toBe(periodEnd * 1000);
+    expect((pu[0].set.currentPeriodEnd as Date).getTime()).toBe(PERIOD_END * 1000);
+  });
+
+  it("does not set the period end to the payment day on the first invoice (subscription_create)", async () => {
+    const { db, updates } = dbStub((i) =>
+      i === 0 ? [{ id: "p-1", currentPeriodEnd: new Date(PERIOD_END * 1000), convertedAt: null }] : [],
+    );
+    await send(db, "invoice.paid", {
+      object: "invoice",
+      id: "in_5",
+      metadata: {},
+      billing_reason: "subscription_create",
+      amount_paid: 14900,
+      period_start: PAID_AT,
+      period_end: PAID_AT,
+      lines: { object: "list", data: [subscriptionLine("sub_1", PERIOD_END)], has_more: false },
+      parent: {
+        type: "subscription_details",
+        subscription_details: { subscription: "sub_1", metadata: PARTNER_META },
+      },
+    });
+    const end = partnerUpdates(updates)[0].set.currentPeriodEnd as Date;
+    expect(end.getTime()).toBe(PERIOD_END * 1000);
+    expect(end.getTime()).not.toBe(PAID_AT * 1000);
+  });
+
+  it("reads the line period in the pre-basil line shape (type subscription)", async () => {
+    const { db, updates } = dbStub((i) =>
+      i === 0 ? [{ id: "p-1", currentPeriodEnd: null, convertedAt: null }] : [],
+    );
+    await send(db, "invoice.paid", {
+      object: "invoice",
+      id: "in_6",
+      metadata: {},
+      billing_reason: "subscription_cycle",
+      subscription: "sub_1",
+      subscription_details: { metadata: PARTNER_META },
+      period_end: PAID_AT,
+      lines: {
+        object: "list",
+        data: [{ object: "line_item", type: "subscription", subscription: "sub_1", subscription_item: "si_1", period: { start: PAID_AT, end: PERIOD_END } }],
+        has_more: false,
+      },
+    });
+    expect((partnerUpdates(updates)[0].set.currentPeriodEnd as Date).getTime()).toBe(PERIOD_END * 1000);
+  });
+
+  it("ignores one-off invoice-item lines and lines of another subscription", async () => {
+    const { db, updates } = dbStub((i) =>
+      i === 0 ? [{ id: "p-1", currentPeriodEnd: null, convertedAt: null }] : [],
+    );
+    await send(db, "invoice.paid", {
+      object: "invoice",
+      id: "in_7",
+      metadata: {},
+      billing_reason: "subscription_cycle",
+      period_end: PAID_AT,
+      lines: {
+        object: "list",
+        data: [
+          {
+            object: "line_item",
+            parent: { type: "invoice_item_details", invoice_item_details: { invoice_item: "ii_1", subscription: null } },
+            period: { start: PAID_AT, end: PERIOD_END + 9_000_000 },
+          },
+          subscriptionLine("sub_9", PERIOD_END + 5_000_000),
+          subscriptionLine("sub_1", PERIOD_END),
+        ],
+        has_more: false,
+      },
+      parent: {
+        type: "subscription_details",
+        subscription_details: { subscription: "sub_1", metadata: PARTNER_META },
+      },
+    });
+    expect((partnerUpdates(updates)[0].set.currentPeriodEnd as Date).getTime()).toBe(PERIOD_END * 1000);
+  });
+
+  it("keeps the stored period end, not invoice.period_end, when the invoice carries no subscription line", async () => {
+    const stored = new Date(1_790_000_000 * 1000);
+    const { db, updates } = dbStub((i) =>
+      i === 0 ? [{ id: "p-1", currentPeriodEnd: stored, convertedAt: null }] : [],
+    );
+    await send(db, "invoice.paid", {
+      object: "invoice",
+      id: "in_8",
+      metadata: {},
+      billing_reason: "subscription_cycle",
+      period_end: PAID_AT,
+      lines: { object: "list", data: [], has_more: false },
+      parent: {
+        type: "subscription_details",
+        subscription_details: { subscription: "sub_1", metadata: PARTNER_META },
+      },
+    });
+    expect((partnerUpdates(updates)[0].set.currentPeriodEnd as Date).getTime()).toBe(stored.getTime());
   });
 
   it("routes a failed payment in the pre-basil invoice shape (subscription_details.metadata)", async () => {
