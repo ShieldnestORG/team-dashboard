@@ -40,6 +40,7 @@ import {
   universityCreditLedger,
 } from "@paperclipai/db";
 import { stripeRequest, universityStripeKey } from "./stripe-client.js";
+import { invoiceSubscriptionId, type StripeInvoiceSubscriptionLike } from "./stripe-shapes.js";
 import { logger } from "../middleware/logger.js";
 
 // --- Program constants (the spec's recommended defaults) --------------------
@@ -78,9 +79,8 @@ export interface ReferralCheckoutSession {
   metadata?: Record<string, string> | null;
 }
 
-export interface ReferralInvoice {
+export interface ReferralInvoice extends StripeInvoiceSubscriptionLike {
   id: string;
-  subscription?: string | null;
   customer?: string | null;
   customer_email?: string | null;
 }
@@ -367,8 +367,8 @@ export async function handleReferralInvoicePaid(
   invoice: ReferralInvoice,
 ): Promise<{ earned: boolean; appliedCents: number }> {
   const invoiceId = invoice.id;
-  const stripeSubscriptionId =
-    typeof invoice.subscription === "string" ? invoice.subscription : null;
+  // basil moved it to parent.subscription_details.subscription (stripe-shapes.ts).
+  const stripeSubscriptionId = invoiceSubscriptionId(invoice) ?? null;
   const payerCustomer =
     typeof invoice.customer === "string" ? invoice.customer : null;
   const payerEmail = invoice.customer_email

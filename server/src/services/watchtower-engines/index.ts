@@ -2,7 +2,7 @@
 // watchtower-monitor service iterates this array; ordering is stable so
 // that test assertions and the email digest list engines consistently.
 
-export type { EngineAdapter, EngineId, EngineQuery, EngineResponse } from "./types.js";
+export type { EngineAdapter, EngineId, EngineQuery, EngineResponse, EngineRunState } from "./types.js";
 import type { EngineAdapter } from "./types.js";
 import { chatgptAdapter } from "./chatgpt.js";
 import { claudeAdapter } from "./claude.js";

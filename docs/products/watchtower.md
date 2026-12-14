@@ -15,7 +15,7 @@ Stripe price ID lives in `docs/deploy/stripe-products.md`. Frequency `daily` is 
 - A **subscription** is one `(brand_name, domain, prompts[])` bundle.
 - Every Monday 09:00 UTC the cron `watchtower:weekly-runs` selects every `status='active'` AND `frequency='weekly'` subscription and runs each prompt against each enabled engine.
 - One row per `(prompt, engine)` lands in `watchtower_results` with: `mentioned`, `sentiment`, `excerpt`, `raw_response` (capped 8 KB), `latency_ms`.
-- One `watchtower_runs` row aggregates the cycle and stores a JSONB summary used by the email digest (per-engine mention counts + top-3 excerpts). Since 2026-12-13 `byEngine[engine]` also has `failed` (cells the engine did not answer) and `engineErrors` lists each failed cell with its error class (e.g. `HTTP 429 RESOURCE_EXHAUSTED after 3 attempts`); a failed cell keeps `raw_response = ''` and `sentiment = 'unknown'` and is **not** a "not mentioned" result. The digest payload carries `engineFailures` (per engine: failed of queried + the most common reason) when any engine failed.
+- One `watchtower_runs` row aggregates the cycle and stores a JSONB summary used by the email digest (per-engine mention counts + top-3 excerpts). Since 2026-12-13 `byEngine[engine]` also has `failed` (cells the engine did not answer) and `engineErrors` lists each failed cell with its error class (e.g. `HTTP 429 RESOURCE_EXHAUSTED after 3 attempts`); a failed cell keeps `raw_response = ''` and `sentiment = 'unknown'` and is **not** a "not mentioned" result. The digest payload carries `engineFailures` (per engine: failed of queried + the most common reason) when any engine failed. After a per-day quota 429 the rest of that run's Gemini cells are not sent and are stored as failures ("daily quota used up earlier in this run (not sent)"; `EngineQuery.run`, one state per engine per run). Customers: `GET /runs/:id` gives each result `answered` (false = did not answer) and the CSV export has a `status` column (`answered` / `did not answer`, with `mentioned` and `sentiment` empty for a failed cell); the portal and the storefront email still show a failed cell as "not mentioned" until their repos change.
 - A digest email is sent to the recipient resolved from `watchtower_subscriptions.account_id` → `customer_accounts.email`. If no account is linked, the digest is **skipped with a warning** rather than falling back to a shared ops env address — preventing cross-customer leaks. Per-row send/skip outcomes are logged with the (masked) recipient and surface in the cron summary as `skippedNoRecipient`.
 
 ## v1 detection — DO NOT use these signals for marketing claims
@@ -76,6 +76,7 @@ All engine keys are **product-scoped with the `WATCHTOWER_` prefix** so credenti
 | `WATCHTOWER_CLAUDE_MODEL` | optional override | defaults to `claude-haiku-4-5` |
 | `WATCHTOWER_GEMINI_MODEL` | optional override | defaults to `gemini-3.5-flash-lite` |
 | `WATCHTOWER_GEMINI_MIN_INTERVAL_MS` | optional | spacing between Gemini calls in weekly/manual runs, default `6500` (the key's per-minute quota); `0` = no spacing. The public answer-check is never spaced or retried |
+| `WATCHTOWER_MANUAL_RUN_WAIT_MS` | optional | how long "Run now" waits for its run before answering `202 {status: "running"}`, default `20000` |
 | `WATCHTOWER_CALLBACK_KEY` | digest email HMAC | digest send is no-op'd with a warning |
 | `WATCHTOWER_EMAIL_CALLBACK_URL` | storefront receiver override | falls back to `https://freetools.coherencedaddy.com/api/email/watchtower` |
 | `WATCHTOWER_DIGEST_EMAIL` | (deprecated — no longer read) | n/a — recipient is now resolved per row via `customer_accounts.email` |
@@ -90,11 +91,12 @@ Mounted at `/api/watchtower` by `app.ts`. Subscription CRUD lives with the porta
 | Route | Purpose |
 |---|---|
 | `GET /subscriptions/:id` | Subscription row + last 4 runs (summary only). Board actor OR owning portal session. |
-| `GET /runs/:id` | One run + every per-result row. Same auth as above. |
-| `POST /subscriptions/:id/runs/manual` | Customer-facing "Run now". Same auth as the GETs. Non-board callers are rate-limited by `checkManualRunCaps` — **1 / 24h + 5 / 30d per subscription, 50 / hour global** — and get `429` with `error` ∈ {`manual_run_daily_cap`, `manual_run_monthly_cap`, `manual_runs_global_cap`} + a `Retry-After` header. Records the run with `trigger='manual'`. Board actors bypass the caps. |
+| `GET /runs/:id` | One run + every per-result row; each row has `answered` (false = the engine did not answer: show "did not answer", not "not mentioned"). Same auth as above. |
+| `POST /subscriptions/:id/runs/manual` | Customer-facing "Run now". Same auth as the GETs. Non-board callers are rate-limited by `checkManualRunCaps` — **1 / 24h + 5 / 30d per subscription, 50 / hour global**, runs in progress included — and get `429` with `error` ∈ {`manual_run_in_progress`, `manual_run_daily_cap`, `manual_run_monthly_cap`, `manual_runs_global_cap`} + a `Retry-After` header. One manual run per subscription at a time, board included (`manual_run_in_progress`). Waits up to `WATCHTOWER_MANUAL_RUN_WAIT_MS` (20 s): a run done by then answers 200 `{ok, runId, mentionCount, totalPrompts}`, a longer one answers `202 {ok: true, status: "running"}` and finishes on its own. Records the run with `trigger='manual'`. Board actors bypass the caps. |
+| `GET /subscriptions/:id/results.csv` | Every result of every run as CSV (`routes/watchtower-export.ts`; same auth): `run_at,run_id,trigger,prompt,engine,status,mentioned,sentiment,excerpt,latency_ms`. `status` is `answered` or `did not answer`; a cell the engine did not answer leaves `mentioned` and `sentiment` empty. No `raw_response`. |
 | `POST /runs/:id/trigger-test` | INTERNAL — runs the subscription whose id is in the path. Gated on `X-Internal-Token` header matching `INTERNAL_API_TOKEN` env. Dev/QA helper. Records the run with `trigger='test'`. |
 
-The `watchtower_runs.trigger` column (`cron` \| `manual` \| `test`, migration 0113) is what lets the limiter count manual runs without the weekly cron consuming a customer's quota. **Caveat:** the limiter is check-then-act and `runSubscription` only writes its run row after the engine fan-out, so two clicks inside that ~20s window can both pass — worst case one extra paid run; precise enforcement (Redis counter) is deferred per the audit V2 spec.
+The `watchtower_runs.trigger` column (`cron` \| `manual` \| `test`, migration 0113) is what lets the limiter count manual runs without the weekly cron consuming a customer's quota. `runSubscription` only writes its run row after the engine fan-out, which takes about a minute to several since Gemini calls are spaced, so manual runs in progress are held in-process (`startManualRun` / `finishManualRun`, one server process in production) and counted too. *(Until 2026-12-13 this said: "two clicks inside that ~20s window can both pass — worst case one extra paid run".)* A server restart drops a run in progress and its slot together; precise cross-process enforcement (Redis counter) is still deferred per the audit V2 spec.
 
 ## Free-tool wedge (`/api/public/answer-check/*`)
 
@@ -159,6 +161,13 @@ PR for the source list).
 
 ## Changelog
 
+- **2026-12-13** — **"Did not answer" + follow-ups** (`fix/cd-followups-1213`, stacks on #234). Run API
+  `answered` per result; CSV `status` column (failed cell: `did not answer`, mentioned/sentiment empty);
+  after a per-day Gemini quota the run's other Gemini cells are not sent (still failures); "Run now"
+  counts runs in progress toward the caps (`manual_run_in_progress`) and answers 202 `running` after
+  `WATCHTOWER_MANUAL_RUN_WAIT_MS`. Portal (app-coherencedaddy-portal `run-accordion.tsx`,
+  `engine-grid.tsx`) and storefront email (coherencedaddy-landing `lib/watchtower-email.ts`) changes are
+  still needed for customers to SEE "did not answer".
 - **2026-12-13** — Checkout refuses prompts too long for Stripe metadata (was: cut, then zero prompts
   stored), and answers `checkoutUrl` as well as `url`: the storefront signup form
   (coherencedaddy-landing `components/tools/WatchtowerSignup.tsx`) reads `json.checkoutUrl`.
@@ -170,7 +179,9 @@ PR for the source list).
   is a failure with its reason, and failures are stored in the run summary (`failed`, `engineErrors`) and
   the digest payload (`engineFailures`). The storefront digest template does not render
   `engineFailures` yet (coherencedaddy-landing follow-up), and the portal still shows a failed cell as
-  "Not mentioned" (app-coherencedaddy-portal follow-up: treat `sentiment = 'unknown'` as "no answer").
+  "Not mentioned" (app-coherencedaddy-portal follow-up: use the run API's `answered`, or an empty
+  `rawResponse`; *until the follow-up entry above this said "treat `sentiment = 'unknown'` as no answer",
+  which would also mark answered cells that do not name the brand*).
 - **2026-10-11** — **Four comped ecosystem subscriptions** (owner: "put them on the watchtower
   for free"): Starwise Ventures, Exegesis Ventures, Mark Joseph Jr Co, Upright Prospects. Seeded by
   `server/scripts/seed-ecosystem-partners-2026-10-11.ts` (dry run by default, `--apply` to write,

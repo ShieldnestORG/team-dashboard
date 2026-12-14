@@ -22,9 +22,12 @@ import {
 } from "./helpers/embedded-postgres.js";
 import {
   checkManualRunCaps,
+  finishManualRun,
   MANUAL_RUN_GLOBAL_HOURLY_CAP,
   MANUAL_RUN_MONTHLY_CAP,
   runSubscription,
+  startManualRun,
+  waitForManualRun,
 } from "../services/watchtower-monitor.js";
 import type { EngineAdapter } from "../services/watchtower-engines/index.js";
 
@@ -64,6 +67,63 @@ async function insertRun(
     mentionCount: 0,
   });
 }
+
+// A manual run in progress counts toward the caps (review of 2026-12-13):
+// with Gemini calls spaced 6.5 s apart a manual run takes minutes, and the
+// caps only counted FINISHED runs, so a retry during a long run started a
+// second paid run. The pure parts below run everywhere (no database).
+describe("manual run in progress", () => {
+  it("one subscription holds one manual-run slot at a time", () => {
+    const sub = randomUUID();
+    const other = randomUUID();
+    expect(startManualRun(sub)).toBe(true);
+    expect(startManualRun(sub)).toBe(false);
+    expect(startManualRun(other)).toBe(true);
+    finishManualRun(other);
+    finishManualRun(sub);
+    expect(startManualRun(sub)).toBe(true);
+    finishManualRun(sub);
+  });
+
+  it("checkManualRunCaps refuses while the subscription's run is in progress, before any count", async () => {
+    const sub = randomUUID();
+    const noDb = new Proxy({}, {
+      get() {
+        throw new Error("the database must not be asked");
+      },
+    }) as unknown as ReturnType<typeof createDb>;
+    expect(startManualRun(sub)).toBe(true);
+    try {
+      const result = await checkManualRunCaps(noDb, sub);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.code).toBe("manual_run_in_progress");
+        expect(result.detail).toMatch(/already in progress/i);
+        expect(result.retryAfterSeconds).toBeGreaterThan(0);
+      }
+    } finally {
+      finishManualRun(sub);
+    }
+  });
+
+  it("waitForManualRun answers 'running' when the run outlasts the wait", async () => {
+    let finish!: (v: string) => void;
+    const run = new Promise<string>((resolve) => {
+      finish = resolve;
+    });
+    expect(await waitForManualRun(run, 20)).toEqual({ status: "running" });
+    finish("late");
+  });
+
+  it("waitForManualRun answers 'done' with the result when the run ends in time", async () => {
+    expect(await waitForManualRun(Promise.resolve("r1"), 1_000)).toEqual({ status: "done", value: "r1" });
+  });
+
+  it("waitForManualRun answers 'failed' when the run fails in time", async () => {
+    const err = new Error("boom");
+    expect(await waitForManualRun(Promise.reject(err), 1_000)).toEqual({ status: "failed", error: err });
+  });
+});
 
 describeDb("checkManualRunCaps", () => {
   let db!: ReturnType<typeof createDb>;
@@ -162,6 +222,27 @@ describeDb("checkManualRunCaps", () => {
     const result = await checkManualRunCaps(db, target, now);
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.code).toBe("manual_runs_global_cap");
+  });
+
+  it("counts manual runs still in progress toward the global hourly cap", async () => {
+    const target = await makeSub();
+    const noisy = await makeSub();
+    // One short of the cap in finished runs, plus one run still in progress
+    // for another subscription: the cap is reached.
+    for (let i = 0; i < MANUAL_RUN_GLOBAL_HOURLY_CAP - 1; i += 1) {
+      await insertRun(db, noisy, "manual", new Date(now.getTime() - 10 * 60 * 1000));
+    }
+    const running = randomUUID();
+    expect(startManualRun(running)).toBe(true);
+    try {
+      const result = await checkManualRunCaps(db, target, now);
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.code).toBe("manual_runs_global_cap");
+    } finally {
+      finishManualRun(running);
+    }
+    // Control: once it finishes (and was not stored), the cap is clear again.
+    expect((await checkManualRunCaps(db, target, now)).ok).toBe(true);
   });
 });
 

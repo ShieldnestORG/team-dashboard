@@ -7,6 +7,32 @@ until they ship to production.
 
 ## [Unreleased]
 
+### Watchtower "did not answer" and Coherence Daddy follow-ups (2026-12-13, stacks on #234)
+
+- Watchtower run API: `GET /api/watchtower/runs/:id` gives each result `answered` (false = the engine did not answer
+  the cell: quota, timeout, blank answer; stored with `raw_response = ''`). The portal can show "did not answer"
+  from it instead of "Not mentioned" (app-coherencedaddy-portal change still needed).
+- Watchtower CSV export (`results.csv`): new `status` column before `mentioned`, `answered` or `did not answer`; a
+  cell the engine did not answer leaves `mentioned` and `sentiment` empty instead of exporting `mentioned=false`.
+  Applies to past runs too (their failed cells have the same empty `raw_response`).
+- Gemini: after a per-day quota 429 in a weekly or manual run, that run's other Gemini cells are not sent (also a
+  cell already waiting for its slot); each is still stored as a failure ("daily quota used up earlier in this run
+  (not sent)"). Other runs and other engines are not affected.
+- Watchtower "Run now": a manual run in progress counts toward the caps. A second manual run of the same
+  subscription while one runs gets `429 manual_run_in_progress` (board included), and runs in progress count toward
+  the 50/hour global cap. The route waits up to `WATCHTOWER_MANUAL_RUN_WAIT_MS` (default 20000) and then answers
+  `202 {ok: true, status: "running"}` while the run finishes on its own; a run done in time answers 200 as before.
+- `scripts/predeploy.sh`: the Neon guard compares the URL in lower case, so an upper- or mixed-case Neon host is
+  refused before migrate too.
+- University `invoice.paid` (`routes/university-checkout.ts`, `services/university-referrals.ts`) reads the
+  subscription id through `stripe-shapes.ts` `invoiceSubscriptionId` (basil: `parent.subscription_details`), so a
+  referred member's renewal earns the referrer's credit and a voice add-on invoice is found by its subscription.
+- Partner microsite copy (owner decision CP7b, "Keep it for businesses with no website"): the public directory pricing
+  page and the affiliate guide offer the microsite only to a business with no website of its own; the guide's tier
+  mention counts now match coherencedaddy.com/partners-pricing (2 / 8 / 20 a month).
+- Tests: `watchtower-monitor.test.ts` "persists per-cell results" expected 2 mentions where its second answer never
+  named the brand (failed on master too); the test now names it.
+
 ### Partner checkout and Watchtower checkout fixes (2026-12-13)
 
 - Admin partner tier dropdown offers proof / performance / premium (was proof / partner / premium; "partner" billed
@@ -56,7 +82,11 @@ until they ship to production.
   honouring Google's retry delay; a per-day quota is not retried. The public answer-check stays one fast attempt.
 - A 200 without answer text (MAX_TOKENS, blocked prompt) is a failure with its reason, not a blank success.
 - Run summary: `byEngine[engine].failed` + `engineErrors` (error class per failed cell). Digest payload:
-  optional `engineFailures`. A failed cell is no longer indistinguishable from "not mentioned".
+  optional `engineFailures`. Inside this repo a failed cell is now told apart from "not mentioned" (run summary,
+  digest payload; since the follow-up entry above also the run API and the CSV export). Customers still see it as "Not
+  mentioned" in the portal (app-coherencedaddy-portal) and the weekly email does not say "did not answer"
+  (coherencedaddy-landing) until those repos change. *(Until the follow-up this line said "A failed cell is no
+  longer indistinguishable from 'not mentioned'", which overclaimed.)*
 - Docs: `docs/products/watchtower.md`.
 
 ### Branded emails — team-dashboard mail moves onto the house email look (2026-11-21, DEV-141)

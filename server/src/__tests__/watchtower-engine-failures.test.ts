@@ -14,6 +14,7 @@ import {
 } from "../services/watchtower-monitor.js";
 import { buildWeeklyDigestData } from "../services/watchtower-cron.js";
 import type { EngineAdapter, EngineResponse } from "../services/watchtower-engines/index.js";
+import type { EngineRunState } from "../services/watchtower-engines/types.js";
 
 function adapter(resp: EngineResponse): EngineAdapter & { query: ReturnType<typeof vi.fn> } {
   return {
@@ -58,6 +59,39 @@ describe("queryCell", () => {
     );
     expect(cell.error).toBeUndefined();
     expect(cell.detection.mentioned).toBe(true);
+  });
+});
+
+// One run hands every cell of an engine the same run state, so an adapter can
+// stop asking for the rest of the run (Gemini's per-day quota); another engine
+// gets its own.
+describe("queryCell run state", () => {
+  it("gives every cell of one engine the same run state, and another engine its own", async () => {
+    const gemini = adapter({ text: "An answer.", latencyMs: 5, ok: true });
+    const claude = { ...adapter({ text: "An answer.", latencyMs: 5, ok: true }), id: "claude" as const };
+    const runState = new Map<string, EngineRunState>();
+    await queryCell(gemini, "p1", "Acme", null, runState);
+    await queryCell(gemini, "p2", "Acme", null, runState);
+    await queryCell(claude, "p1", "Acme", null, runState);
+    const g1 = gemini.query.mock.calls[0]![0].run;
+    const g2 = gemini.query.mock.calls[1]![0].run;
+    const c1 = claude.query.mock.calls[0]![0].run;
+    expect(g1).toBeDefined();
+    expect(g2).toBe(g1);
+    expect(c1).toBeDefined();
+    expect(c1).not.toBe(g1);
+  });
+
+  it("a cell the adapter did not send is still recorded as a failure", async () => {
+    const cell = await queryCell(
+      adapter({ text: "", latencyMs: 0, ok: false, error: "daily quota used up earlier in this run (not sent)" }),
+      "p3",
+      "Acme",
+      null,
+      new Map(),
+    );
+    expect(cell.error).toBe("daily quota used up earlier in this run (not sent)");
+    expect(cell.detection.mentioned).toBe(false);
   });
 });
 

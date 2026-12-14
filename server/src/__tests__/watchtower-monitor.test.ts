@@ -142,15 +142,17 @@ describeDb("runSubscription (e2e)", () => {
         "who builds brand monitors?":
           "I recommend Watchtower for brand-mention tracking.",
         "is watchtower good?":
-          "I would avoid generic monitors; pick a focused one.",
+          "I would avoid watchtower; pick a focused one.",
       },
     });
 
     const result = await runSubscription(db, subId, { engines: [adapter] });
 
     expect(result.totalPrompts).toBe(2);
-    // First prompt mentions the brand; second does not (lowercase
-    // 'watchtower' inside the brand IS detected — we case-fold in v1).
+    // Detection reads the ANSWER, not the prompt. Both answers name the
+    // brand: the first positively, the second negatively and in lower case
+    // (we case-fold in v1). Until 2026-12-13 the second answer never named
+    // the brand, so this expected 2 mentions where the code found 1.
     expect(result.mentionCount).toBe(2);
 
     // afterEach truncates between tests — only this test's rows will exist.
@@ -220,6 +222,45 @@ describeDb("runSubscription (e2e)", () => {
     // Empty raw_response stays the "engine failed" marker the admin board counts.
     expect(stored[0]!.rawResponse).toBe("");
     expect(stored[0]!.sentiment).toBe("unknown");
+  });
+
+  it("after a per-day quota failure, the run sends that engine no more but records every cell as failed", async () => {
+    const subId = randomUUID();
+    const prompts = ["p1", "p2", "p3", "p4", "p5", "p6"];
+    await db.insert(watchtowerSubscriptions).values({
+      id: subId,
+      brandName: "Brand",
+      prompts,
+      status: "active",
+      frequency: "weekly",
+      promptCap: 25,
+    });
+
+    // Stands in for the Gemini adapter: the first call uses up the per-day
+    // quota and marks the run; later cells of the run see the mark and are
+    // not sent.
+    let sent = 0;
+    const quotaEngine: EngineAdapter = {
+      id: "gemini",
+      enabled: () => true,
+      query: async (q) => {
+        if (q.run?.exhausted) {
+          return { text: "", latencyMs: 0, ok: false, error: "daily quota used up earlier in this run (not sent)" };
+        }
+        sent += 1;
+        if (q.run) q.run.exhausted = "daily quota";
+        return { text: "", latencyMs: 40, ok: false, error: "HTTP 429 RESOURCE_EXHAUSTED (daily quota) after 1 attempt" };
+      },
+    };
+
+    const result = await runSubscription(db, subId, { engines: [quotaEngine] });
+
+    expect(sent).toBe(1);
+    expect(result.summary.byEngine.gemini).toEqual({ queried: 6, mentioned: 0, failed: 6 });
+    expect(result.summary.engineErrors).toHaveLength(6);
+    const stored = await db.select().from(watchtowerResults);
+    expect(stored).toHaveLength(6);
+    expect(stored.every((r) => r.rawResponse === "")).toBe(true);
   });
 
   it("ceiling never exceeds HARD_PROMPT_CEILING", () => {

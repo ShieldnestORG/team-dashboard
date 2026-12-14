@@ -31,6 +31,7 @@ import {
   verifyStripeSignature,
   universityStripeKey,
 } from "../services/stripe-client.js";
+import { invoiceSubscriptionId, type StripeInvoiceSubscriptionLike } from "../services/stripe-shapes.js";
 import {
   handleUniversityCheckout,
   handleUniversitySubscriptionUpdated,
@@ -749,9 +750,8 @@ export async function dispatchUniversityEvent(
     event.type === "invoice.paid"
     || event.type === "invoice.payment_succeeded"
   ) {
-    const invoice = event.data.object as {
+    const invoice = event.data.object as StripeInvoiceSubscriptionLike & {
       id: string;
-      subscription?: string | null;
       customer?: string | null;
       customer_email?: string | null;
       lines?: { data?: InvoiceLineForAddonCheck[] } | null;
@@ -769,8 +769,8 @@ export async function dispatchUniversityEvent(
     // add-on-ness from the invoice's OWN line items first (embedded inline in the
     // webhook payload), then fall back to the DB row (belt and suspenders): it's
     // an add-on iff EITHER source says so.
-    const invoiceSubId =
-      typeof invoice.subscription === "string" ? invoice.subscription : null;
+    // basil moved it to parent.subscription_details.subscription (stripe-shapes.ts).
+    const invoiceSubId = invoiceSubscriptionId(invoice) ?? null;
     const invoiceLines = await resolveInvoiceLines(invoice);
     const isAddonInvoice =
       invoiceLinesAreVoiceAddon(invoiceLines)

@@ -26,6 +26,8 @@ import {
   creditscoreSubscriptions,
   directoryListings,
   intelCustomers,
+  universityCreditLedger,
+  universityReferrals,
   universityVoiceAddons,
 } from "@paperclipai/db";
 
@@ -55,6 +57,10 @@ import {
   handleVoiceAddonSubscriptionDeleted,
   handleVoiceAddonSubscriptionUpdated,
 } from "../services/university-stripe-handler.js";
+// eslint-disable-next-line import/first
+import { handleReferralInvoicePaid } from "../services/university-referrals.js";
+// eslint-disable-next-line import/first
+import { dispatchUniversityEvent } from "../routes/university-checkout.js";
 
 type Db = import("@paperclipai/db").Db;
 
@@ -63,6 +69,7 @@ type Db = import("@paperclipai/db").Db;
 function dbStub(selectRows: (i: number) => unknown[] = () => []) {
   const inserts: Array<{ table: unknown; values: Record<string, unknown> }> = [];
   const updates: Array<{ table: unknown; set: Record<string, unknown> }> = [];
+  const selects: unknown[] = [];
   let selectIdx = 0;
   const thenable = (value: unknown) => ({
     returning: async () => value,
@@ -72,7 +79,10 @@ function dbStub(selectRows: (i: number) => unknown[] = () => []) {
     select: () => {
       const rows = selectRows(selectIdx++);
       const chain: any = {
-        from: () => chain,
+        from: (table: unknown) => {
+          selects.push(table);
+          return chain;
+        },
         innerJoin: () => chain,
         where: () => chain,
         orderBy: () => chain,
@@ -101,7 +111,7 @@ function dbStub(selectRows: (i: number) => unknown[] = () => []) {
       }),
     }),
   };
-  return { db: db as unknown as Db, inserts, updates };
+  return { db: db as unknown as Db, inserts, updates, selects };
 }
 
 const T0 = 1_797_400_000; // the renewal day = the end of the previous period
@@ -261,5 +271,36 @@ describe("University voice add-on (services/university-stripe-handler.ts)", () =
     const u = updates.find((x) => x.table === universityVoiceAddons)!;
     expect(u.set.status).toBe("canceled");
     expect((u.set.currentPeriodEnd as Date).getTime()).toBe(ms(T1));
+  });
+});
+
+// University referral path (follow-up of 13 Dec): the invoice.paid webhook read
+// `invoice.subscription`, which basil moved to
+// `parent.subscription_details.subscription`, so on the live (dahlia) shape a
+// referred member's renewal earned the referrer nothing, and a voice add-on
+// invoice whose lines name no add-on price skipped the add-on database check.
+describe("University referrals (routes/university-checkout.ts, services/university-referrals.ts)", () => {
+  it("invoice.paid (dahlia): the referrer of the paying subscription earns the monthly credit", async () => {
+    const { db, inserts, selects } = dbStub((i) =>
+      i === 0
+        ? [{ id: "ref_1", referrerEmail: "referrer@example.test", referrerAccountId: null, status: "active" }]
+        : [{ status: "active" }],
+    );
+    const out = await handleReferralInvoicePaid(db, dahliaInvoice());
+    expect(selects[0]).toBe(universityReferrals);
+    expect(out.earned).toBe(true);
+    const earned = inserts.find((x) => x.table === universityCreditLedger)!;
+    expect(earned.values).toMatchObject({ kind: "referral_earned", stripeInvoiceId: "in_1" });
+  });
+
+  it("invoice.paid (dahlia): a voice add-on subscription is found by its id and kept out of the referral engine", async () => {
+    // The add-on row exists; the invoice's own lines name no add-on price.
+    const { db, inserts, selects } = dbStub(() => [{ id: 7 }]);
+    await dispatchUniversityEvent(
+      db,
+      event("invoice.paid", dahliaInvoice({ customer_email: "payer@example.test" })) as never,
+    );
+    expect(selects).toEqual([universityVoiceAddons]);
+    expect(inserts).toEqual([]);
   });
 });
