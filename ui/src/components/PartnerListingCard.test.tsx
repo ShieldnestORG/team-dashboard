@@ -1,5 +1,8 @@
 // @vitest-environment node
 
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -29,6 +32,17 @@ describe("PartnerListingCard", () => {
     // Radix checkbox renders a button with role=checkbox and aria-checked.
     expect(html).toMatch(/role="checkbox"[^>]*aria-checked="true"/);
     expect(html).toContain("Save listing");
+  });
+
+  it("is placed on the partner page's CRM tab", () => {
+    // Source check (the repo has no lint; see lib/router-imports.test.ts):
+    // rendering the whole PartnerDetail page needs its router and data.
+    const src = fs.readFileSync(
+      path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../pages/PartnerDetail.tsx"),
+      "utf8",
+    );
+    const crmTab = src.slice(src.indexOf("function CrmTab("), src.indexOf("export function PartnerDetail("));
+    expect(crmTab).toMatch(/<PartnerListingCard\b[^>]*partner=\{partner\}/);
   });
 
   it("renders an unlisted partner with empty fields", () => {
