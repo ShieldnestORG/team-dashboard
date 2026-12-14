@@ -199,6 +199,37 @@ describeDb("university-admin billing handlers (stubbed Stripe)", () => {
     );
   });
 
+  // Stripe 2025-03-31.basil moved a subscription's period onto its items
+  // (`items.data[].current_period_end`); the top-level field is gone, so the
+  // old code answered accessUntil null and the detail view fell back to the
+  // stored date (follow-up 6, 13 Dec).
+  it("cancel reads accessUntil from the subscription item (basil shape)", async () => {
+    const memberId = await seedMember({ status: "active" });
+    const end = Math.floor(Date.now() / 1000) + 12 * 86_400;
+    mockStripeRequest.mockResolvedValue({ id: "sub_test_live", items: { data: [{ current_period_end: end }] } });
+
+    const res = await request(local.via(app))
+      .post(`/api/university-admin/members/${memberId}/cancel`)
+      .send({});
+
+    expect(res.status).toBe(200);
+    expect(res.body.accessUntil).toBe(new Date(end * 1000).toISOString());
+  });
+
+  it("GET detail shows the live period end from the subscription item (basil shape)", async () => {
+    const memberId = await seedMember({ status: "active" }); // stored end: now + 20 days
+    const liveEnd = Math.floor(Date.now() / 1000) + 10 * 86_400;
+    mockStripeRequest.mockResolvedValue({
+      cancel_at_period_end: true,
+      items: { data: [{ current_period_end: liveEnd }] },
+    });
+
+    const res = await request(local.via(app)).get(`/api/university-admin/members/${memberId}`);
+
+    expect(res.status).toBe(200);
+    expect(new Date(res.body.subscription.currentPeriodEnd).getTime()).toBe(liveEnd * 1000);
+  });
+
   it("reactivate (undo a pending cancel) → Stripe POST cancel_at_period_end: false", async () => {
     const memberId = await seedMember({ status: "active" });
     mockStripeRequest.mockResolvedValue({});

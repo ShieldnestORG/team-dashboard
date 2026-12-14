@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PartnerListingCard } from "./PartnerListingCard";
+import { ApiError } from "../api/client";
 
 // Review of 2026-12-13: the card filled its fields once, when it opened, and
 // always saved all four. Onboarding runs in the background after a partner is
@@ -117,5 +118,33 @@ describe("PartnerListingCard saves only what the person changed", () => {
     await save();
     expect(updateMock).not.toHaveBeenCalled();
     expect(pushToastMock).toHaveBeenCalledWith(expect.objectContaining({ title: "Nothing to save" }));
+  });
+});
+
+// Review of 2026-12-13, nit 4: a save the server refused (400) showed the
+// card's own "Try again", never the server's reason. Trying again cannot help
+// a refusal, so the card shows the server's message. A server or network
+// failure still shows the general message.
+describe("PartnerListingCard when the server refuses a save", () => {
+  const REFUSAL = "Featured order must be a whole number from 1 to 2147483647, or null to clear it.";
+
+  it("shows the server's 400 message", async () => {
+    updateMock.mockRejectedValueOnce(new ApiError(REFUSAL, 400, { error: REFUSAL }));
+    render(AFTER_ONBOARDING);
+    typeInto(input("listing-tagline"), "Mine");
+    await save();
+    expect(pushToastMock).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Could not save the listing", body: REFUSAL, tone: "error" }),
+    );
+  });
+
+  it("keeps the general message for a server error (control)", async () => {
+    updateMock.mockRejectedValueOnce(new ApiError("Failed to update partner", 500, { error: "Failed to update partner" }));
+    render(AFTER_ONBOARDING);
+    typeInto(input("listing-tagline"), "Mine");
+    await save();
+    expect(pushToastMock).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Could not save the listing", body: "Nothing was changed. Try again." }),
+    );
   });
 });

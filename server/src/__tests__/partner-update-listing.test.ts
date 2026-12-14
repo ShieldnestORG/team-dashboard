@@ -10,6 +10,9 @@ import { useLocalServer } from "./helpers/supertest-server.js";
 // partners.ts), which holds -2147483648 to 2147483647. A larger number made
 // the database write throw, and the route answered 500 "Failed to update
 // partner". It must answer 400 with a plain message and write nothing.
+// Orchestrator's call, 13 Dec: the server matches the listing card, a whole
+// number from 1 up, or null to clear it. Zero or a negative number would sort
+// ahead of every partner (the featured list orders by this number, ascending).
 
 vi.mock("../services/partner-onboarding.js", () => ({
   runPartnerOnboarding: vi.fn(),
@@ -58,15 +61,20 @@ async function put(body: Record<string, unknown>) {
 describe("PUT /api/partners/:slug featured order", () => {
   beforeEach(() => vi.clearAllMocks());
 
-  for (const bad of [2147483648, 99999999999999999999, -2147483649, 1.5, "11", true]) {
+  for (const bad of [2147483648, 99999999999999999999, -2147483649, 0, -1, 1.5, "11", true]) {
     it(`refuses featuredOrder ${JSON.stringify(bad)} with a 400 and writes nothing`, async () => {
       const { res, calls } = await put({ featured: true, featuredOrder: bad });
       expect(res.status).toBe(400);
-      expect(res.body.error).toMatch(/featuredOrder must be a whole number/);
-      expect(res.body.error).toContain("2147483647");
+      expect(res.body.error).toBe("Featured order must be a whole number from 1 to 2147483647, or null to clear it.");
       expect(calls.some((c) => c.method === "update")).toBe(false);
     });
   }
+
+  it("saves featured order 1, the lowest allowed (control)", async () => {
+    const { res, setArgs } = await put({ featured: true, featuredOrder: 1 });
+    expect(res.status).toBe(200);
+    expect(setArgs[0]).toMatchObject({ featured: true, featuredOrder: 1 });
+  });
 
   it("saves a featured order inside the column's range (control)", async () => {
     const { res, setArgs } = await put({ featured: true, featuredOrder: 2147483647 });
