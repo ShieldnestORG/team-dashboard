@@ -97,7 +97,7 @@ cd ui && npm run build
 ```
 
 ## Deployment Summary
-Production is split across Vercel (frontend), VPS (backend + admin), and Neon (DB).
+Production is split across Vercel (frontend) and VPS4 (backend + admin + the Postgres database, a `db` service in the same compose project since 2026-11-03). *(Until 2026-11-03 this line said "…, VPS (backend + admin), and Neon (DB)".)* Neon still holds shieldnest.org's `blog_posts`, so it is **not** to be deleted yet.
 - See: [Production Deployment](docs/deploy/production.md)
 - See: [Environment Variables](docs/deploy/env-vars.md)
 

@@ -10,6 +10,14 @@ import { logger } from "../middleware/logger.js";
 import { runAudit, type AuditResult } from "../routes/audit.js";
 import { sendCreditscoreEmail } from "./creditscore-email-callback.js";
 import { linkStripeCustomerToAccount } from "./customer-account-linker.js";
+import {
+  invoiceSubscriptionId,
+  invoiceSubscriptionPeriod,
+  subscriptionPeriod,
+  type StripeInvoiceLineLike,
+  type StripeInvoiceSubscriptionLike,
+  type StripeSubscriptionPeriodLike,
+} from "./stripe-shapes.js";
 
 // ---------------------------------------------------------------------------
 // CreditScore product service.
@@ -499,47 +507,40 @@ export function creditscoreService(db: Db) {
     }
 
     if (event.type === "invoice.paid") {
-      const invoice = event.data.object as {
-        subscription?: string;
-        period_start?: number;
-        period_end?: number;
+      const invoice = event.data.object as StripeInvoiceSubscriptionLike & {
+        lines?: { data?: StripeInvoiceLineLike[] | null } | null;
       };
-      if (invoice.subscription) {
+      const subscriptionId = invoiceSubscriptionId(invoice);
+      if (subscriptionId) {
+        // The paid period from the invoice's subscription line, not
+        // invoice.period_* (the month before, on a renewal).
+        const paid = invoiceSubscriptionPeriod(invoice, subscriptionId);
         await db
           .update(creditscoreSubscriptions)
           .set({
             status: "active",
-            currentPeriodStart: invoice.period_start
-              ? new Date(invoice.period_start * 1000)
-              : undefined,
-            currentPeriodEnd: invoice.period_end
-              ? new Date(invoice.period_end * 1000)
-              : undefined,
+            currentPeriodStart: paid?.start ?? undefined,
+            currentPeriodEnd: paid?.end ?? undefined,
             updatedAt: new Date(),
           })
-          .where(eq(creditscoreSubscriptions.stripeSubscriptionId, invoice.subscription));
+          .where(eq(creditscoreSubscriptions.stripeSubscriptionId, subscriptionId));
       }
     }
 
     if (event.type === "customer.subscription.updated") {
-      const sub = event.data.object as {
+      const sub = event.data.object as StripeSubscriptionPeriodLike & {
         id: string;
         status: string;
-        current_period_start?: number;
-        current_period_end?: number;
       };
       const mappedStatus =
         sub.status === "active" ? "active" : sub.status === "past_due" ? "past_due" : "canceled";
+      const period = subscriptionPeriod(sub);
       await db
         .update(creditscoreSubscriptions)
         .set({
           status: mappedStatus,
-          currentPeriodStart: sub.current_period_start
-            ? new Date(sub.current_period_start * 1000)
-            : undefined,
-          currentPeriodEnd: sub.current_period_end
-            ? new Date(sub.current_period_end * 1000)
-            : undefined,
+          currentPeriodStart: period.start ?? undefined,
+          currentPeriodEnd: period.end ?? undefined,
           updatedAt: new Date(),
         })
         .where(eq(creditscoreSubscriptions.stripeSubscriptionId, sub.id));

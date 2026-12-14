@@ -10,6 +10,14 @@ export interface CheckoutOptions {
   successUrl: string;
   cancelUrl: string;
   metadata: Record<string, string>;
+  /**
+   * Optional, opt-in: metadata to put on the Subscription the session creates
+   * (`subscription_data[metadata]`). Session `metadata` stays on the Checkout
+   * session only, so a webhook that routes renewal / failed-payment / cancel
+   * events by metadata needs this. Callers that leave it out send exactly the
+   * request they sent before.
+   */
+  subscriptionMetadata?: Record<string, string>;
   /** Optional: reuse an existing Stripe customer (skips customer_email lookup). */
   customerId?: string;
   /**
@@ -63,6 +71,9 @@ export async function createCheckoutSession(
   // Flatten metadata key-value pairs into the form body.
   for (const [k, v] of Object.entries(opts.metadata)) {
     params[`metadata[${k}]`] = v;
+  }
+  for (const [k, v] of Object.entries(opts.subscriptionMetadata ?? {})) {
+    params[`subscription_data[metadata][${k}]`] = v;
   }
 
   const session = await stripeRequest<{ id: string; url: string }>(

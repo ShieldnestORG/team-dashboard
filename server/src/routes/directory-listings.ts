@@ -23,6 +23,13 @@ import {
   type ListingTierSlug,
 } from "../services/directory-listings.js";
 import { verifyStripeSignature, stripeRequest } from "../services/stripe-client.js";
+import {
+  invoiceSubscriptionId,
+  invoiceSubscriptionPeriod,
+  subscriptionPeriod,
+  type StripeInvoiceLineLike,
+  type StripeSubscriptionPeriodLike,
+} from "../services/stripe-shapes.js";
 import { decrementUnsentPayouts } from "../services/payout-adjust.js";
 import { recordClawback } from "../services/clawback.js";
 import { logAdminAccess } from "../middleware/log-admin-access.js";
@@ -338,6 +345,70 @@ export function directoryListingsRoutes(db: Db): Router {
 }
 
 // ---------------------------------------------------------------------------
+// Stripe object shapes across API versions (Stripe changelog, 2025-03-31.basil;
+// the readers are in services/stripe-shapes.ts):
+// - An Invoice's own `metadata` is empty for subscription invoices; the
+//   subscription's metadata is snapshotted on the invoice at
+//   `parent.subscription_details.metadata` (basil and later; the live webhook
+//   endpoints run 2026-06-24.dahlia per docs/deploy/stripe-runbook.md) or
+//   `subscription_details.metadata` (before basil).
+// - A Charge no longer carries `invoice`; see refundedChargeInvoiceId below.
+// ---------------------------------------------------------------------------
+type StripeInvoiceLike = {
+  subscription?: string | null;
+  subscription_details?: { metadata?: Record<string, string> | null } | null;
+  parent?: {
+    subscription_details?: {
+      subscription?: string | null;
+      metadata?: Record<string, string> | null;
+    } | null;
+  } | null;
+};
+
+function stripeEventSource(obj: Record<string, unknown> | undefined): string | undefined {
+  const o = (obj ?? {}) as { metadata?: Record<string, string> | null } & StripeInvoiceLike;
+  return (
+    o.metadata?.source ??
+    o.parent?.subscription_details?.metadata?.source ??
+    o.subscription_details?.metadata?.source ??
+    undefined
+  );
+}
+
+// The invoice a refunded charge paid. Stripe 2025-03-31.basil removed
+// `invoice` from the Charge and the PaymentIntent; the link is an
+// InvoicePayment, listed with payment[type]=payment_intent and
+// payment[payment_intent]=<id> (changelog basil/2025-03-31, "Adds support for
+// multiple (partial) payments on invoices"; docs.stripe.com/api/invoice-payment).
+// Before basil the charge, or failing that its PaymentIntent, names it. REST
+// calls get the account's default API version, which is not recorded here, so
+// both are tried.
+async function refundedChargeInvoiceId(charge: {
+  invoice?: string | null;
+  payment_intent?: string | null;
+}): Promise<string | null> {
+  if (typeof charge.invoice === "string") return charge.invoice;
+  if (typeof charge.payment_intent !== "string") return null;
+  const query = new URLSearchParams({
+    "payment[type]": "payment_intent",
+    "payment[payment_intent]": charge.payment_intent,
+    limit: "1",
+  });
+  const payments = await stripeRequest<{ data?: Array<{ invoice?: string | { id?: string } | null }> }>(
+    "GET",
+    `/invoice_payments?${query.toString()}`,
+  );
+  const paid = payments.data?.[0]?.invoice;
+  if (typeof paid === "string") return paid;
+  if (paid?.id) return paid.id;
+  const intent = await stripeRequest<{ invoice?: string | null }>(
+    "GET",
+    `/payment_intents/${encodeURIComponent(charge.payment_intent)}`,
+  );
+  return typeof intent.invoice === "string" ? intent.invoice : null;
+}
+
+// ---------------------------------------------------------------------------
 // Partner Network webhook handler (source = 'partner_network')
 // Called inline from directoryListingsWebhookRoutes below.
 // ---------------------------------------------------------------------------
@@ -368,11 +439,11 @@ async function handlePartnerStripeEvent(
       let currentPeriodEnd: Date | null = null;
       if (session.subscription) {
         try {
-          const sub = await stripeRequest<{ current_period_end: number }>(
+          const sub = await stripeRequest<StripeSubscriptionPeriodLike>(
             "GET",
             `/subscriptions/${session.subscription}`,
           );
-          currentPeriodEnd = new Date(sub.current_period_end * 1000);
+          currentPeriodEnd = subscriptionPeriod(sub).end;
         } catch (err) {
           logger.warn({ err }, "partner-network: subscription fetch failed");
         }
@@ -496,15 +567,17 @@ async function handlePartnerStripeEvent(
 
     case "invoice.payment_succeeded":
     case "invoice.paid": {
-      const inv = obj as {
+      const inv = obj as StripeInvoiceLike & {
         id?: string;
-        subscription?: string;
         amount_paid?: number;
-        period_start?: number;
-        period_end?: number;
         billing_reason?: string;
+        lines?: { data?: StripeInvoiceLineLike[] | null } | null;
       };
-      if (!inv.subscription) return;
+      const subscriptionId = invoiceSubscriptionId(inv);
+      if (!subscriptionId) return;
+      // The period this invoice paid for, from its subscription line; never
+      // invoice.period_* (see invoiceSubscriptionPeriod in stripe-shapes.ts).
+      const paidPeriod = invoiceSubscriptionPeriod(inv, subscriptionId);
       const rows = await db
         .select({
           id: partnerCompanies.id,
@@ -512,7 +585,7 @@ async function handlePartnerStripeEvent(
           convertedAt: partnerCompanies.convertedAt,
         })
         .from(partnerCompanies)
-        .where(eq(partnerCompanies.stripeSubscriptionId, inv.subscription))
+        .where(eq(partnerCompanies.stripeSubscriptionId, subscriptionId))
         .limit(1);
       if (rows.length === 0) return;
       await db
@@ -521,12 +594,10 @@ async function handlePartnerStripeEvent(
           subscriptionStatus: "active",
           isPaying: true,
           convertedAt: rows[0].convertedAt ?? sql`now()`,
-          currentPeriodEnd: inv.period_end
-            ? new Date(inv.period_end * 1000)
-            : (rows[0].currentPeriodEnd ?? undefined),
+          currentPeriodEnd: paidPeriod?.end ?? rows[0].currentPeriodEnd ?? undefined,
           updatedAt: sql`now()`,
         })
-        .where(eq(partnerCompanies.stripeSubscriptionId, inv.subscription));
+        .where(eq(partnerCompanies.stripeSubscriptionId, subscriptionId));
 
       // Skip the initial invoice — it's handled by checkout.session.completed.
       if (inv.billing_reason === "subscription_create") break;
@@ -557,7 +628,7 @@ async function handlePartnerStripeEvent(
             ),
           )
           .innerJoin(affiliates, eq(affiliates.id, referralAttribution.affiliateId))
-          .where(eq(partnerCompanies.stripeSubscriptionId, inv.subscription))
+          .where(eq(partnerCompanies.stripeSubscriptionId, subscriptionId))
           .limit(1);
 
         if (!row) break;
@@ -585,8 +656,10 @@ async function handlePartnerStripeEvent(
             rate: effectiveRate,
             amountCents,
             basisCents,
-            periodStart: inv.period_start ? new Date(inv.period_start * 1000) : sql`now()`,
-            periodEnd: inv.period_end ? new Date(inv.period_end * 1000) : sql`now()`,
+            // The renewal's own period: the leaderboard snapshot groups
+            // commissions by periodStart (affiliate-crons.ts).
+            periodStart: paidPeriod?.start ?? sql`now()`,
+            periodEnd: paidPeriod?.end ?? sql`now()`,
             status: "pending_activation",
             stripeInvoiceId: inv.id,
             holdExpiresAt: sql`now() + interval '30 days'`,
@@ -605,7 +678,7 @@ async function handlePartnerStripeEvent(
         );
       } catch (err) {
         logger.error(
-          { err, subscriptionId: inv.subscription, invoiceId: inv.id },
+          { err, subscriptionId, invoiceId: inv.id },
           "partner-network: recurring commission insert failed (non-fatal)",
         );
       }
@@ -613,23 +686,31 @@ async function handlePartnerStripeEvent(
     }
 
     case "invoice.payment_failed": {
-      const inv = obj as { subscription?: string };
-      if (!inv.subscription) return;
+      const subscriptionId = invoiceSubscriptionId(obj as StripeInvoiceLike);
+      if (!subscriptionId) return;
       await db
         .update(partnerCompanies)
         .set({ subscriptionStatus: "past_due", updatedAt: sql`now()` })
-        .where(eq(partnerCompanies.stripeSubscriptionId, inv.subscription));
+        .where(eq(partnerCompanies.stripeSubscriptionId, subscriptionId));
       break;
     }
 
     case "customer.subscription.deleted": {
+      // The subscription that paid for this listing ended: stop listing the
+      // partner (orchestrator's call, 13 Dec). `churned` ("No longer active",
+      // docs/api/partners.md) is outside every public list, the /go redirect
+      // and the content crons, which take only `active` or `trial`; the old
+      // `trial` kept a cancelled partner listed. `featured` stays as the owner
+      // set it, so a new checkout lists the partner again. The match is on this
+      // subscription id, so a partner the owner listed by hand with no
+      // subscription is never touched.
       const sub = obj as { id?: string };
       if (!sub.id) return;
       await db
         .update(partnerCompanies)
         .set({
           subscriptionStatus: "canceled",
-          status: "trial",
+          status: "churned",
           updatedAt: sql`now()`,
         })
         .where(eq(partnerCompanies.stripeSubscriptionId, sub.id));
@@ -638,8 +719,18 @@ async function handlePartnerStripeEvent(
     }
 
     case "charge.refunded": {
-      const charge = obj as { id?: string; invoice?: string };
-      if (!charge.invoice) return;
+      const charge = obj as { id?: string; invoice?: string | null; payment_intent?: string | null };
+      let invoiceId: string | null;
+      try {
+        invoiceId = await refundedChargeInvoiceId(charge);
+      } catch (err) {
+        logger.error(
+          { err, chargeId: charge.id },
+          "partner-network: charge.refunded could not find the charge's invoice (non-fatal; reverse its commission by hand)",
+        );
+        return;
+      }
+      if (!invoiceId) return;
 
       // If the commission was already paid, flag it 'clawed_back' (requires admin
       // follow-up). Otherwise it's simply 'reversed' — idempotent by state.
@@ -662,7 +753,7 @@ async function handlePartnerStripeEvent(
               payoutBatchId: commissions.payoutBatchId,
             })
             .from(commissions)
-            .where(eq(commissions.stripeInvoiceId, charge.invoice as string));
+            .where(eq(commissions.stripeInvoiceId, invoiceId as string));
 
           if (affected.length === 0) return;
 
@@ -675,7 +766,7 @@ async function handlePartnerStripeEvent(
             })
             .where(
               and(
-                eq(commissions.stripeInvoiceId, charge.invoice as string),
+                eq(commissions.stripeInvoiceId, invoiceId as string),
                 notInArray(commissions.status, ["reversed", "clawed_back"]),
               ),
             );
@@ -699,12 +790,12 @@ async function handlePartnerStripeEvent(
         });
 
         logger.info(
-          { chargeId: charge.id, invoiceId: charge.invoice },
+          { chargeId: charge.id, invoiceId },
           "partner-network: commission reversed/clawed_back on refund",
         );
       } catch (err) {
         logger.error(
-          { err, chargeId: charge.id, invoiceId: charge.invoice },
+          { err, chargeId: charge.id, invoiceId },
           "partner-network: charge.refunded handler failed (non-fatal)",
         );
       }
@@ -750,9 +841,16 @@ export function directoryListingsWebhookRoutes(db: Db): Router {
         data: { object: Record<string, unknown> };
       };
       // Route to the right handler based on metadata.source.
-      const src = (event.data.object as { metadata?: Record<string, string> })?.metadata?.source;
+      const src = stripeEventSource(event.data.object);
 
-      if (src === "partner_network") {
+      // A refund's Charge carries no partner metadata and, since basil, no
+      // invoice id, so `source` cannot route it. Commissions exist only for
+      // partner invoices (commissions.lead_id references partner_companies), so
+      // every refund goes to the partner handler, which finds the charge's
+      // invoice and reverses that invoice's commissions, if any. The directory
+      // handler has no refund case. The endpoint must list charge.refunded
+      // among its events (docs/deploy/stripe-runbook.md).
+      if (src === "partner_network" || event.type === "charge.refunded") {
         await handlePartnerStripeEvent(db, event);
         res.json({ received: true });
         return;

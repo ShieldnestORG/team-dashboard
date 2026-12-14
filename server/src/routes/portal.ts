@@ -33,6 +33,7 @@ import {
   stripeConfigured,
   universityStripeKey,
 } from "../services/stripe-client.js";
+import { subscriptionPeriod, type StripeSubscriptionPeriodLike } from "../services/stripe-shapes.js";
 import { logger } from "../middleware/logger.js";
 import { portalCsrfGuard } from "../middleware/portal-csrf.js";
 import {
@@ -3559,12 +3560,16 @@ export function portalRoutes(db: Db): Router {
       typeof body.reason === "string" ? body.reason.trim().slice(0, 2_000) : "";
 
     try {
-      const sub = await stripeRequest<{ current_period_end: number }>(
+      const sub = await stripeRequest<StripeSubscriptionPeriodLike>(
         "POST",
         `/subscriptions/${subId}`,
         { cancel_at_period_end: true },
         universityStripeKey(),
       );
+      // Since Stripe 2025-03-31.basil the period sits on the items; reading
+      // only the old top-level field gave an Invalid Date that threw below and
+      // answered 500 for a cancel Stripe had already applied.
+      const accessUntil = subscriptionPeriod(sub).end;
       // Persist the reason AFTER Stripe confirms — we only log churn feedback
       // for cancels that actually took effect.
       try {
@@ -3579,7 +3584,7 @@ export function portalRoutes(db: Db): Router {
       void svc.logAction(accountId, "university_cancel_requested", {});
       res.json({
         status: "canceling",
-        accessUntil: new Date(sub.current_period_end * 1000).toISOString(),
+        accessUntil: accessUntil ? accessUntil.toISOString() : null,
       });
     } catch (err) {
       logger.error(

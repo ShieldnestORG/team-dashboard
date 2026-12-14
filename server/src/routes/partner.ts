@@ -39,6 +39,22 @@ function isSafeHttpUrl(value: unknown): boolean {
   }
 }
 
+// `featured_order` is a Postgres `integer` column (packages/db/src/schema/
+// partners.ts): above its range the database write throws and the route
+// answered 500. The featured list sorts by it ascending, so zero or a negative
+// number would put a partner ahead of everyone; like the listing card
+// (ui/src/lib/partner-listing.ts), only 1 and up. Null clears it.
+const FEATURED_ORDER_MAX = 2147483647;
+function isFeaturedOrder(value: unknown): boolean {
+  if (value === null) return true;
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= FEATURED_ORDER_MAX;
+}
+
+// A partner's click counts leave out clicks from AI crawlers and bots
+// (visitor_type 'agent', set by routes/partner-go.ts). NULL and 'unknown'
+// rows still count.
+const notAgentClick = sql`${partnerClicks.visitorType} is distinct from 'agent'`;
+
 export function partnerRoutes(db: Db): Router {
   const router = Router();
 
@@ -152,17 +168,21 @@ export function partnerRoutes(db: Db): Router {
         process.env.PARTNER_PUBLIC_CHECKOUT_CANCEL_URL ||
         `https://coherencedaddy.com/partners-pricing?canceled=1`;
 
+      // Same metadata on the Subscription, so renewal / failed-payment /
+      // cancel events route back to handlePartnerStripeEvent.
+      const metadata = {
+        source: "partner_network",
+        partner_slug: slug,
+        partner_id: partner.id,
+        tier: tierInput,
+      };
       const checkoutResult = await createCheckoutSession({
         email,
         priceId,
         successUrl,
         cancelUrl,
-        metadata: {
-          source: "partner_network",
-          partner_slug: slug,
-          partner_id: partner.id,
-          tier: tierInput,
-        },
+        metadata,
+        subscriptionMetadata: metadata,
       });
 
       logger.info({ slug, tier: tierInput }, "partner-network: public enroll checkout created");
@@ -414,6 +434,12 @@ export function partnerRoutes(db: Db): Router {
         res.status(400).json({ error: "logoUrl must be a valid http(s) URL" });
         return;
       }
+      if ("featuredOrder" in body && !isFeaturedOrder(body.featuredOrder)) {
+        res.status(400).json({
+          error: `Featured order must be a whole number from 1 to ${FEATURED_ORDER_MAX}, or null to clear it.`,
+        });
+        return;
+      }
 
       // Fetch current partner to detect website changes
       const [current] = await db
@@ -575,34 +601,53 @@ export function partnerRoutes(db: Db): Router {
         performance: "STRIPE_PRICE_PARTNER_PERFORMANCE",
         premium: "STRIPE_PRICE_PARTNER_PREMIUM",
       };
-      const priceIdEnv = tierPriceEnv[partner.tier ?? "proof"] ?? "STRIPE_PRICE_PARTNER_PROOF";
+      // A tier that is not sold (e.g. "partner", which the admin dropdown
+      // offered until 2026-12-13) is refused: it used to fall back to the
+      // Proof price silently while the mention job gave it 0 mentions.
+      const tier = partner.tier ?? "proof";
+      const priceIdEnv = tierPriceEnv[tier];
+      if (!priceIdEnv) {
+        res.status(400).json({
+          error: `Tier '${tier}' is not sold; set the partner's tier to one of: proof, performance, premium`,
+        });
+        return;
+      }
       const priceId = process.env[priceIdEnv];
       if (!priceId) {
         res.status(400).json({
-          error: `No Stripe price configured for tier '${partner.tier ?? "proof"}' (env: ${priceIdEnv})`,
+          error: `No Stripe price configured for tier '${tier}' (env: ${priceIdEnv})`,
         });
         return;
       }
 
+      // Default landing = the partner's own dashboard with its token, the
+      // same page the public sign-up uses. The board page /partners/<slug>
+      // needs a board login the paying partner does not have.
+      const dashBase = process.env.PAPERCLIP_PUBLIC_URL || "https://api.coherencedaddy.com";
+      const dashboardUrl = partner.dashboardToken
+        ? `${dashBase}/partner-dashboard/${slug}?token=${partner.dashboardToken}`
+        : `${dashBase}/partner-dashboard/${slug}`;
       const successUrl =
         process.env.PARTNER_CHECKOUT_SUCCESS_URL ||
-        `${process.env.PAPERCLIP_PUBLIC_URL || "https://api.coherencedaddy.com"}/partners/${slug}?checkout=success`;
-      const cancelUrl =
-        process.env.PARTNER_CHECKOUT_CANCEL_URL ||
-        `${process.env.PAPERCLIP_PUBLIC_URL || "https://api.coherencedaddy.com"}/partners/${slug}`;
+        `${dashboardUrl}${partner.dashboardToken ? "&" : "?"}checkout=success`;
+      const cancelUrl = process.env.PARTNER_CHECKOUT_CANCEL_URL || dashboardUrl;
 
+      // Same metadata on the Subscription, so renewal / failed-payment /
+      // cancel events route back to handlePartnerStripeEvent.
+      const metadata = {
+        source: "partner_network",
+        partner_slug: slug,
+        partner_id: partner.id,
+        tier,
+      };
       const checkoutResult = await createCheckoutSession({
         email: partner.contactEmail,
         priceId,
         successUrl,
         cancelUrl,
         customerId: partner.stripeCustomerId ?? undefined,
-        metadata: {
-          source: "partner_network",
-          partner_slug: slug,
-          partner_id: partner.id,
-          tier: partner.tier ?? "proof",
-        },
+        metadata,
+        subscriptionMetadata: metadata,
       });
 
       // Persist the price ID and status on the partner row so webhook can match it.
@@ -724,7 +769,7 @@ export function partnerRoutes(db: Db): Router {
         db
           .select({ total: count() })
           .from(partnerClicks)
-          .where(eq(partnerClicks.partnerSlug, slug)),
+          .where(and(eq(partnerClicks.partnerSlug, slug), notAgentClick)),
         db
           .select({
             date: sql<string>`date_trunc('day', ${partnerClicks.clickedAt})::date::text`,
@@ -735,6 +780,7 @@ export function partnerRoutes(db: Db): Router {
             and(
               eq(partnerClicks.partnerSlug, slug),
               gte(partnerClicks.clickedAt, thirtyDaysAgo),
+              notAgentClick,
             ),
           )
           .groupBy(sql`date_trunc('day', ${partnerClicks.clickedAt})`)
@@ -745,7 +791,7 @@ export function partnerRoutes(db: Db): Router {
             count: count(),
           })
           .from(partnerClicks)
-          .where(eq(partnerClicks.partnerSlug, slug))
+          .where(and(eq(partnerClicks.partnerSlug, slug), notAgentClick))
           .groupBy(partnerClicks.sourceType),
       ]);
 
@@ -795,7 +841,7 @@ export function partnerRoutes(db: Db): Router {
         db
           .select({ total: count() })
           .from(partnerClicks)
-          .where(eq(partnerClicks.partnerSlug, slug)),
+          .where(and(eq(partnerClicks.partnerSlug, slug), notAgentClick)),
         db
           .select({
             date: sql<string>`date_trunc('day', ${partnerClicks.clickedAt})::date::text`,
@@ -806,6 +852,7 @@ export function partnerRoutes(db: Db): Router {
             and(
               eq(partnerClicks.partnerSlug, slug),
               gte(partnerClicks.clickedAt, thirtyDaysAgo),
+              notAgentClick,
             ),
           )
           .groupBy(sql`date_trunc('day', ${partnerClicks.clickedAt})`)
@@ -816,7 +863,7 @@ export function partnerRoutes(db: Db): Router {
             count: count(),
           })
           .from(partnerClicks)
-          .where(eq(partnerClicks.partnerSlug, slug))
+          .where(and(eq(partnerClicks.partnerSlug, slug), notAgentClick))
           .groupBy(partnerClicks.sourceType),
       ]);
 
@@ -879,6 +926,8 @@ export function partnerDirectoryRoutes(db: Db): Router {
           contentMentions: partnerCompanies.contentMentions,
           featured: partnerCompanies.featured,
           featuredOrder: partnerCompanies.featuredOrder,
+          // For the partners site's sitemap lastModified.
+          updatedAt: partnerCompanies.updatedAt,
         })
         .from(partnerCompanies)
         .where(and(...conditions))
@@ -920,7 +969,10 @@ export function partnerDirectoryRoutes(db: Db): Router {
           ),
         )
         .orderBy(asc(partnerCompanies.featuredOrder))
-        .limit(20);
+        // The partners site builds a profile page and a sitemap entry from
+        // this list, so a cap of 20 left later partners without either. Same
+        // cap as the full list above.
+        .limit(200);
 
       res.json({ partners });
     } catch (err) {

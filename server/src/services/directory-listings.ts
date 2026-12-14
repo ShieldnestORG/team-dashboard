@@ -7,6 +7,14 @@ import {
 } from "@paperclipai/db";
 import { logger } from "../middleware/logger.js";
 import { stripeRequest, stripeConfigured } from "./stripe-client.js";
+import {
+  invoiceSubscriptionId,
+  invoiceSubscriptionPeriod,
+  subscriptionPeriod,
+  type StripeInvoiceLineLike,
+  type StripeInvoiceSubscriptionLike,
+  type StripeSubscriptionPeriodLike,
+} from "./stripe-shapes.js";
 import { sendTransactional } from "./email-templates.js";
 
 // ---------------------------------------------------------------------------
@@ -599,11 +607,11 @@ export function directoryListingsService(db: Db) {
         let currentPeriodEnd: Date | null = null;
         if (session.subscription) {
           try {
-            const sub = await stripeRequest<{ current_period_end: number }>(
+            const sub = await stripeRequest<StripeSubscriptionPeriodLike>(
               "GET",
               `/subscriptions/${session.subscription}`,
             );
-            currentPeriodEnd = new Date(sub.current_period_end * 1000);
+            currentPeriodEnd = subscriptionPeriod(sub).end;
           } catch (err) {
             logger.warn({ err }, "directory-listings: subscription fetch failed");
           }
@@ -652,15 +660,15 @@ export function directoryListingsService(db: Db) {
 
       case "invoice.payment_succeeded":
       case "invoice.paid": {
-        const inv = obj as {
-          subscription?: string;
-          period_end?: number;
+        const inv = obj as StripeInvoiceSubscriptionLike & {
+          lines?: { data?: StripeInvoiceLineLike[] | null } | null;
         };
-        if (!inv.subscription) return;
+        const subscriptionId = invoiceSubscriptionId(inv);
+        if (!subscriptionId) return;
         const rows = await db
           .select()
           .from(directoryListings)
-          .where(eq(directoryListings.stripeSubscriptionId, inv.subscription))
+          .where(eq(directoryListings.stripeSubscriptionId, subscriptionId))
           .limit(1);
         if (rows.length === 0) return;
         const listing = rows[0];
@@ -668,9 +676,10 @@ export function directoryListingsService(db: Db) {
           .update(directoryListings)
           .set({
             status: "active",
-            currentPeriodEnd: inv.period_end
-              ? new Date(inv.period_end * 1000)
-              : listing.currentPeriodEnd,
+            // The paid period's end from the invoice's subscription line, not
+            // invoice.period_end (the month before, on a renewal).
+            currentPeriodEnd:
+              invoiceSubscriptionPeriod(inv, subscriptionId)?.end ?? listing.currentPeriodEnd,
             updatedAt: new Date(),
           })
           .where(eq(directoryListings.id, listing.id));
@@ -685,12 +694,12 @@ export function directoryListingsService(db: Db) {
       }
 
       case "invoice.payment_failed": {
-        const inv = obj as { subscription?: string };
-        if (!inv.subscription) return;
+        const subscriptionId = invoiceSubscriptionId(obj as StripeInvoiceSubscriptionLike);
+        if (!subscriptionId) return;
         const rows = await db
           .select()
           .from(directoryListings)
-          .where(eq(directoryListings.stripeSubscriptionId, inv.subscription))
+          .where(eq(directoryListings.stripeSubscriptionId, subscriptionId))
           .limit(1);
         if (rows.length === 0) return;
         const listing = rows[0];

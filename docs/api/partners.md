@@ -293,7 +293,8 @@ Delete a partner and all associated click data.
 
 ### GET /api/partners/:slug/metrics
 
-Retrieve click metrics and content mention count for a partner.
+Retrieve click metrics and content mention count for a partner. Click counts leave out clicks whose `visitor_type`
+is `agent` (AI crawlers and bots); the partner dashboard counts the same way.
 
 **Authentication:** Session (cookie)
 
@@ -471,7 +472,8 @@ Public directory of active/trial partners. No authentication required.
       "totalClicks": 0,
       "contentMentions": 0,
       "featured": true,
-      "featuredOrder": 1
+      "featuredOrder": 1,
+      "updatedAt": "2026-12-13T20:00:00.000Z"
     }
   ]
 }
@@ -481,7 +483,8 @@ Public directory of active/trial partners. No authentication required.
 
 ### GET /api/partner-directory/featured
 
-Slim payload for the homepage scrollable banner. No authentication required.
+Slim payload for the homepage scrollable banner and the partners site's profile pages and sitemap. No authentication
+required. Up to 200 partners, by `featuredOrder` (was 20 until 2026-12-13).
 
 **Response:**
 

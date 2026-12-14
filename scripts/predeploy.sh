@@ -62,6 +62,20 @@ if [ -z "${DATABASE_URL:-}" ]; then
   exit 1
 fi
 
+# 2026-11 (plan docs/plans/2026-10-15-move-database-neon-to-vps4.md, branch docs/db-move-neon-to-vps4): production's database moved from Neon to
+# Postgres on VPS4. A Neon URL now names the retired copy, so migrating it would leave production untouched while
+# saying "done". Refuse it. VPS4's database listens on its loopback only: reach it through an SSH tunnel.
+case "$DATABASE_URL" in
+  *neon.tech*)
+    echo "❌ predeploy: DATABASE_URL points at Neon, which is no longer production"
+    echo "   Production's database is on $EXPECTED_VPS_LABEL. Open a tunnel and point DATABASE_URL at it:"
+    echo ""
+    echo "     ssh -fN -L 15432:127.0.0.1:5432 root@$EXPECTED_API_IP"
+    echo "     export DATABASE_URL=\"postgres://td_app:<password: /opt/team-dashboard/db/secrets/td_app on VPS4>@127.0.0.1:15432/teamdashboard\""
+    echo ""
+    exit 1;;
+esac
+
 echo "→ predeploy: applying pending migrations against \$DATABASE_URL"
 migrate_log=$(mktemp)
 trap 'rm -f "$migrate_log"' EXIT
@@ -81,11 +95,16 @@ else
 fi
 
 echo ""
-echo "   Safe to deploy. Recommended next step:"
+echo "   Safe to deploy. Recommended next step (docs/deploy/production.md, \"Updating the Backend\"):"
+echo "   fast-forward to origin/master, check HEAD is the commit you mean to ship, keep a rollback tag,"
+echo "   rebuild the server only:"
 echo ""
-echo "     ssh root@$actual \"cd /opt/team-dashboard/repo && git pull && cd /opt/team-dashboard && docker compose up -d --build && docker image prune -f && docker container prune -f && docker builder prune -f\""
+echo "     ssh root@$actual 'cd /opt/team-dashboard/repo && git fetch -q origin master && git merge --ff-only origin/master && git rev-parse HEAD'"
+echo "     # stop unless that printed the sha you mean to ship, then:"
+echo "     ssh root@$actual 'docker tag team-dashboard:local team-dashboard:pre-<PR>-<UTC yyyymmdd> && cd /opt/team-dashboard && docker compose up -d --build --no-deps server && docker image prune -f && docker container prune -f && docker builder prune -f'"
 echo ""
-echo "   The prune tail is part of the command on purpose — production.md"
-echo "   says to run it after every build, and omitting it leaves dangling"
-echo "   images + build cache until the Sunday 3am cron sweeps them."
+echo "   --no-deps server leaves the db service alone. The prune tail is part of"
+echo "   the command on purpose — production.md says to run it after every build,"
+echo "   and omitting it leaves dangling images + build cache until the Sunday"
+echo "   3am cron sweeps them."
 echo ""

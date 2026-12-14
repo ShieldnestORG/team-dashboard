@@ -10,6 +10,14 @@ import {
 import { sendTransactional } from "./email-templates.js";
 import { logger } from "../middleware/logger.js";
 import { linkStripeCustomerToAccount } from "./customer-account-linker.js";
+import {
+  invoiceSubscriptionId,
+  invoiceSubscriptionPeriod,
+  subscriptionPeriod,
+  type StripeInvoiceLineLike,
+  type StripeInvoiceSubscriptionLike,
+  type StripeSubscriptionPeriodLike,
+} from "./stripe-shapes.js";
 
 // ---------------------------------------------------------------------------
 // Stripe REST client (fetch-based, no npm dependency)
@@ -219,13 +227,19 @@ export function intelBillingService(db: Db) {
     let periodEnd: Date | null = null;
     if (session.subscription) {
       try {
-        const sub = await stripeRequest<{
-          current_period_start: number;
-          current_period_end: number;
-          items: { data: Array<{ id: string; price: { id: string } }> };
-        }>("GET", `/subscriptions/${session.subscription}`);
-        periodStart = new Date(sub.current_period_start * 1000);
-        periodEnd = new Date(sub.current_period_end * 1000);
+        const sub = await stripeRequest<
+          Omit<StripeSubscriptionPeriodLike, "items"> & {
+            items: {
+              data: Array<{
+                id: string;
+                price: { id: string };
+                current_period_start?: number | null;
+                current_period_end?: number | null;
+              }>;
+            };
+          }
+        >("GET", `/subscriptions/${session.subscription}`);
+        ({ start: periodStart, end: periodEnd } = subscriptionPeriod(sub));
         if (plan.stripeMeteredPriceId) {
           const item = sub.items.data.find((i) => i.price.id === plan.stripeMeteredPriceId);
           if (item) subItemId = item.id;
@@ -379,9 +393,15 @@ export function intelBillingService(db: Db) {
         break;
       }
       case "invoice.payment_succeeded": {
-        const inv = obj as { subscription?: string; period_end?: number };
-        if (inv.subscription && inv.period_end) {
-          await extendPeriod(inv.subscription, new Date(inv.period_end * 1000));
+        // The paid period's end from the invoice's subscription line, not
+        // invoice.period_end (the month before, on a renewal).
+        const inv = obj as StripeInvoiceSubscriptionLike & {
+          lines?: { data?: StripeInvoiceLineLike[] | null } | null;
+        };
+        const subscriptionId = invoiceSubscriptionId(inv);
+        const paid = subscriptionId ? invoiceSubscriptionPeriod(inv, subscriptionId) : null;
+        if (subscriptionId && paid) {
+          await extendPeriod(subscriptionId, paid.end);
         }
         break;
       }

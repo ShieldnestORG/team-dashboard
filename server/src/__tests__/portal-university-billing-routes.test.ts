@@ -210,6 +210,34 @@ describe("portal university billing save-flow routes", () => {
     });
   });
 
+  // Stripe 2025-03-31.basil moved a subscription's period onto its items
+  // (`items.data[].current_period_end`). The old code read the top-level field,
+  // got undefined, built an Invalid Date and threw in toISOString, so a cancel
+  // Stripe had ALREADY applied answered 500 "Failed to cancel membership"
+  // (follow-up 6, 13 Dec).
+  it("POST /university/cancel reads accessUntil from the subscription item (basil shape)", async () => {
+    const state = freshState();
+    const app = buildApp(state);
+    mockStripeRequest.mockResolvedValueOnce({
+      id: SUB_ID,
+      object: "subscription",
+      cancel_at_period_end: true,
+      items: { object: "list", data: [{ id: "si_1", current_period_end: PERIOD_END_UNIX }] },
+    });
+
+    const res = await request(local.via(app))
+      .post("/api/portal/university/cancel")
+      .set("Origin", TRUSTED_ORIGIN)
+      .set("Cookie", authCookie())
+      .send({});
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      status: "canceling",
+      accessUntil: new Date(PERIOD_END_UNIX * 1000).toISOString(),
+    });
+  });
+
   it("POST /university/cancel with no reason persists null reason and still cancels", async () => {
     const state = freshState();
     const app = buildApp(state);

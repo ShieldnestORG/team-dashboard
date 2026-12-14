@@ -42,6 +42,8 @@ vi.mock("../services/email-templates.js", () => ({
 // Import AFTER the mocks so the route module picks up mocked stripe-client.
 // eslint-disable-next-line import/first
 import { directoryListingsWebhookRoutes } from "../routes/directory-listings.ts";
+// eslint-disable-next-line import/first
+import { stripeRequest } from "../services/stripe-client.js";
 
 // ---------------------------------------------------------------------------
 // Db stub. Captures every insert / update / select call so tests can assert
@@ -427,19 +429,46 @@ describe("handlePartnerStripeEvent — commission ledger", () => {
 
     const { app } = makeApp(db);
 
-    const periodStartSec = 1_700_000_000;
+    // The commission is for the period this renewal paid for: the period of
+    // the invoice's subscription line, not `invoice.period_*`. Stripe documents
+    // `invoice.period_end` as "the latest timestamp at which invoice items can
+    // be associated with this invoice" and the line's `period` as the
+    // subscription period (docs.stripe.com/api/invoices/object,
+    // /api/invoice-line-item/object). On a renewal, invoice.period_* is the
+    // PREVIOUS month, and the leaderboard snapshot groups commissions by
+    // periodStart (affiliate-crons.ts), so the old reading filed a renewal
+    // under the month before (review of 2026-12-13, nit 3). Dahlia shape.
+    const previousStartSec = 1_697_408_000;
+    const periodStartSec = 1_700_000_000; // = invoice.period_end, the renewal day
     const periodEndSec = 1_702_592_000;
     const event = {
       type: "invoice.payment_succeeded",
       data: {
         object: {
           id: "in_renewal",
-          subscription: "sub_1",
           amount_paid: 20_000, // $200
-          period_start: periodStartSec,
-          period_end: periodEndSec,
+          period_start: previousStartSec,
+          period_end: periodStartSec,
           billing_reason: "subscription_cycle",
-          metadata: { source: "partner_network" },
+          metadata: {},
+          parent: {
+            type: "subscription_details",
+            subscription_details: { subscription: "sub_1", metadata: { source: "partner_network" } },
+          },
+          lines: {
+            object: "list",
+            has_more: false,
+            data: [
+              {
+                object: "line_item",
+                parent: {
+                  type: "subscription_item_details",
+                  subscription_item_details: { subscription: "sub_1", subscription_item: "si_1", proration: false },
+                },
+                period: { start: periodStartSec, end: periodEndSec },
+              },
+            ],
+          },
         },
       },
     };
@@ -586,6 +615,99 @@ describe("handlePartnerStripeEvent — commission ledger", () => {
     expect(strings.some((s) => /not in/i.test(s))).toBe(true);
     expect(strings).toContain("reversed");
     expect(strings).toContain("clawed_back");
+  });
+
+  // ---- refunds on the live API version (follow-up 6, 13 Dec) ---------------
+  // Stripe 2025-03-31.basil removed `invoice` from the Charge ("Removed the
+  // `invoice` field from the PaymentIntent and Charge objects"); the link is an
+  // InvoicePayment, listed with payment[type]=payment_intent&
+  // payment[payment_intent]=pi_... (changelog basil/2025-03-31, "Adds support
+  // for multiple (partial) payments on invoices"; docs.stripe.com/api/
+  // invoice-payment/object: `invoice` is the invoice that was paid). The live
+  // endpoint sends 2026-06-24.dahlia events, and a refund's Charge carries no
+  // partner metadata, so before this fix a refund never reached the partner
+  // handler and could not reverse a commission.
+  const DAHLIA_CHARGE = {
+    id: "ch_live_1",
+    object: "charge",
+    customer: "cus_1",
+    payment_intent: "pi_live_1",
+    refunded: true,
+    metadata: {},
+  };
+
+  it("charge.refunded (dahlia: no invoice, no partner metadata) finds the invoice through its InvoicePayment and reverses that invoice's commission", async () => {
+    vi.mocked(stripeRequest).mockResolvedValueOnce({ object: "list", data: [{ object: "invoice_payment", invoice: "in_abc" }] });
+    const { db, calls } = createDbStub({
+      selectRows: () => [{ id: "comm-1", affiliateId: "aff-1", status: "approved", amountCents: 1000, payoutBatchId: null }],
+    });
+    const { app } = makeApp(db);
+
+    await request(local.via(app))
+      .post("/stripe/webhook")
+      .set(stripeSigHeaders())
+      .send({ type: "charge.refunded", data: { object: DAHLIA_CHARGE } })
+      .expect(200);
+
+    expect(stripeRequest).toHaveBeenCalledWith(
+      "GET",
+      "/invoice_payments?payment%5Btype%5D=payment_intent&payment%5Bpayment_intent%5D=pi_live_1&limit=1",
+    );
+    expect(calls.updates).toHaveLength(1);
+    expect((calls.updates[0].set as Record<string, unknown>).clawbackReason).toBe("stripe_refund");
+    expect(collectSqlStrings(calls.updates[0].where)).toContain("in_abc");
+  });
+
+  it("charge.refunded (dahlia) falls back to the PaymentIntent's invoice when the InvoicePayment list answers nothing", async () => {
+    vi.mocked(stripeRequest)
+      .mockResolvedValueOnce({ object: "list", data: [] })
+      .mockResolvedValueOnce({ id: "pi_live_1", object: "payment_intent", invoice: "in_old" });
+    const { db, calls } = createDbStub({
+      selectRows: () => [{ id: "comm-2", affiliateId: "aff-1", status: "approved", amountCents: 1000, payoutBatchId: null }],
+    });
+    const { app } = makeApp(db);
+
+    await request(local.via(app))
+      .post("/stripe/webhook")
+      .set(stripeSigHeaders())
+      .send({ type: "charge.refunded", data: { object: DAHLIA_CHARGE } })
+      .expect(200);
+
+    expect(stripeRequest).toHaveBeenLastCalledWith("GET", "/payment_intents/pi_live_1");
+    expect(calls.updates).toHaveLength(1);
+    expect(collectSqlStrings(calls.updates[0].where)).toContain("in_old");
+  });
+
+  it("charge.refunded with the pre-basil `invoice` on the charge needs no Stripe call", async () => {
+    const { db, calls } = createDbStub({
+      selectRows: () => [{ id: "comm-3", affiliateId: "aff-1", status: "approved", amountCents: 1000, payoutBatchId: null }],
+    });
+    const { app } = makeApp(db);
+
+    await request(local.via(app))
+      .post("/stripe/webhook")
+      .set(stripeSigHeaders())
+      .send({ type: "charge.refunded", data: { object: { id: "ch_old", object: "charge", invoice: "in_pre", metadata: {} } } })
+      .expect(200);
+
+    expect(stripeRequest).not.toHaveBeenCalled();
+    expect(calls.updates).toHaveLength(1);
+    expect(collectSqlStrings(calls.updates[0].where)).toContain("in_pre");
+  });
+
+  it("charge.refunded for a payment with no commission changes nothing", async () => {
+    vi.mocked(stripeRequest).mockResolvedValueOnce({ object: "list", data: [{ object: "invoice_payment", invoice: "in_other_product" }] });
+    const { db, calls } = createDbStub({ selectRows: () => [] });
+    const { app } = makeApp(db);
+
+    await request(local.via(app))
+      .post("/stripe/webhook")
+      .set(stripeSigHeaders())
+      .send({ type: "charge.refunded", data: { object: DAHLIA_CHARGE } })
+      .expect(200);
+
+    expect(calls.updates).toHaveLength(0);
+    expect(calls.inserts).toHaveLength(0);
   });
 
   if (ORIGINAL_SECRET === undefined) {

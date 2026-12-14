@@ -7,6 +7,58 @@ until they ship to production.
 
 ## [Unreleased]
 
+### Partner checkout and Watchtower checkout fixes (2026-12-13)
+
+- Admin partner tier dropdown offers proof / performance / premium (was proof / partner / premium; "partner" billed
+  Proof and got 0 mentions). The admin checkout refuses a tier that is not sold instead of billing Proof; an old
+  stored tier shows in the dropdown as "(not sold, pick a tier)". Stored rows are not migrated.
+- Admin checkout lands the payer on `/partner-dashboard/<slug>?token=…` (success and cancel), like the public
+  sign-up, instead of the board page. `PARTNER_CHECKOUT_SUCCESS_URL` / `_CANCEL_URL` still override.
+- Partner checkouts copy their metadata onto the Subscription (`subscriptionMetadata`, opt-in in
+  `services/stripe-checkout.ts`; Watchtower, University and portal checkouts send the same request as before). The
+  `/api/stripe/webhook` router also reads invoice `parent.subscription_details.metadata`, so renewal, failed-payment
+  and cancel events reach `handlePartnerStripeEvent`. Partner activation reads `current_period_end` from
+  subscription items when the subscription has none at top level (Stripe API 2025-03-31.basil and later).
+- Watchtower checkout refuses prompts whose JSON is over 490 characters with a plain 400 (was: cut, then the
+  subscription was created with zero prompts) and answers `checkoutUrl` as well as `url`.
+- Admin partner page: new **Public listing** card (featured, featured order, tagline, logo address) saving through
+  `PUT /api/partners/:slug`. It sends only the fields the person changed and refills the others when the partner row
+  changes, so a tagline written by onboarding after the card opened is not wiped.
+- `invoice.paid` on a partner subscription sets `currentPeriodEnd` from the subscription line's `period.end` (was
+  `invoice.period_end`, which is the payment day on a first invoice). With no such line in the payload it keeps the
+  stored value.
+- `PUT /api/partners/:slug` refuses a `featuredOrder` that is not a whole number from 1 to 2147483647 with a 400
+  instead of a 500 (zero and negatives too: the featured list sorts by it, ascending), like the listing card. The
+  card shows the server's message when a save is refused.
+- Recurring partner commissions take `periodStart` / `periodEnd` from the invoice's subscription line (was
+  `invoice.period_*`, the month before on a renewal; the leaderboard groups commissions by `periodStart`).
+- A deleted partner subscription sets the partner `churned` (was `trial`, which kept a cancelled partner listed).
+  Only the row holding that subscription id changes; partners listed by hand without a subscription stay.
+- `charge.refunded` reaches the partner handler (a refund's Charge has no partner metadata) and finds the invoice
+  through its InvoicePayment (Stripe 2025-03-31.basil removed `charge.invoice`), so a refund reverses, or flags for
+  clawback, that invoice's commission. **Owner step:** check that the `/api/stripe/webhook` endpoint in Stripe
+  lists `charge.refunded`, and add it if not (docs/deploy/stripe-runbook.md).
+- Stripe 2025-03-31.basil readers in one place (`server/src/services/stripe-shapes.ts`): subscription period from
+  `items.data[]`, invoice subscription from `parent.subscription_details`, paid period from the invoice's subscription
+  line; used by directory listings, Intel API billing, CreditScore, bundles, the University voice add-on, the portal
+  University cancel (which answered 500 for a cancel Stripe had applied) and university-admin.
+- `GET /api/partner-directory/featured` returns up to 200 partners (was 20, so later partners had no profile page or
+  sitemap entry); `GET /api/partner-directory` gives `updatedAt`; partner click counts (board metrics and the
+  partner dashboard) leave out `visitor_type = 'agent'` clicks.
+- `scripts/predeploy.sh` refuses a Neon `DATABASE_URL` (production's database is on VPS4 since 2026-11-03; guard
+  from local commit 6c3306f7) and prints the real deploy step: fast-forward to `origin/master`, check HEAD, rollback
+  tag, `docker compose up -d --build --no-deps server`. `docs/deploy/production.md` and `CLAUDE.md` say the same.
+
+### Watchtower — Gemini answers no longer stored as blanks (2026-12-13)
+
+- Gemini engine: default model `gemini-3.5-flash-lite` (gemini-2.5-flash shut down 2026-12-01). Weekly/manual
+  runs space Gemini calls (`WATCHTOWER_GEMINI_MIN_INTERVAL_MS`, default 6500) and retry 429/5xx at most 3 times,
+  honouring Google's retry delay; a per-day quota is not retried. The public answer-check stays one fast attempt.
+- A 200 without answer text (MAX_TOKENS, blocked prompt) is a failure with its reason, not a blank success.
+- Run summary: `byEngine[engine].failed` + `engineErrors` (error class per failed cell). Digest payload:
+  optional `engineFailures`. A failed cell is no longer indistinguishable from "not mentioned".
+- Docs: `docs/products/watchtower.md`.
+
 ### Branded emails — team-dashboard mail moves onto the house email look (2026-11-21, DEV-141)
 
 - New `server/src/services/email-theme.ts`: palette, PNG monogram + coral rule, components and two frames ported from

@@ -15,6 +15,33 @@ Every partner also gets a deployed microsite (`{slug}.coherencedaddy.com`) — a
 5. Activation — shared partner webhook (`handlePartnerStripeEvent` in [server/src/routes/directory-listings.ts](../../server/src/routes/directory-listings.ts)) flips `status='active'`, sends the `partner-welcome` email containing the dashboard magic link, and kicks off microsite deployment.
 6. Landing — partner is redirected to `/partner-dashboard/{slug}?token={dashboardToken}`.
 
+Both checkouts (this public one and the admin "Send Checkout Link" on a partner's CRM tab, `POST /api/partners/:slug/checkout`)
+put `source=partner_network`, `partner_slug`, `partner_id` and `tier` on the Checkout session **and** on the Subscription
+(`subscription_data[metadata]`, since 2026-12-13). The webhook router finds the partner handler from the event object's
+`metadata.source`, or, for invoices, from the subscription metadata Stripe copies onto the invoice
+(`parent.subscription_details.metadata`). Without the Subscription copy, renewal (`invoice.paid`), failed payment
+(`invoice.payment_failed`) and cancel (`customer.subscription.deleted`) never reached the partner handler. The admin
+checkout lands on the same `/partner-dashboard/{slug}?token=…` page (it used to land on the board page `/partners/{slug}`),
+and it refuses a tier other than proof, performance or premium instead of billing it as Proof.
+
+The admin partner page's CRM tab has a **Public listing** card for `featured`, `featuredOrder`, `tagline` and `logoUrl`
+(saved through `PUT /api/partners/:slug`). Paying never sets `featured`; someone sets it here. The card sends only the
+fields the person changed and refills the others when the partner row changes (onboarding writes `tagline` in the
+background). `featuredOrder` is an `integer` column: the PUT refuses values outside its range with a 400.
+
+On `invoice.paid` the partner handler takes `currentPeriodEnd` from the invoice line of the subscription item
+(`lines.data[].period.end`), never from `invoice.period_end`, which Stripe defines as the last time items can be added
+to the invoice (the payment day on a first invoice). Recurring commissions take their period from the same line.
+
+When the subscription is deleted (`customer.subscription.deleted`), the partner row holding that subscription id is set
+`churned`, which takes it off every public list, the `/go` redirect and the content crons (they show `active` or
+`trial` only). `featured` is kept, so a new checkout lists the partner again. Partners listed by hand with no
+subscription are never matched.
+
+A refund (`charge.refunded`) reverses that invoice's commission, or flags it `clawed_back` when it was already paid.
+The Charge names its invoice only through an InvoicePayment since Stripe 2025-03-31.basil, so the handler looks it up.
+The `/api/stripe/webhook` endpoint must list `charge.refunded` among its events (an owner step in Stripe).
+
 The marketing/directory landing at `partners.coherencedaddy.com` (featured partners grid, how-it-works) is served from **coherencedaddy-landing** via Next.js middleware rewrite to `/partners-home/*` — NOT from team-dashboard.
 
 ---
