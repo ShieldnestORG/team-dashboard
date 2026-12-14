@@ -11,21 +11,35 @@ import { useToast } from "../context/ToastContext";
 import {
   listingFormFromPartner,
   listingUpdateFromForm,
+  refillListingForm,
+  sameListingForm,
   type PartnerListingFields,
   type PartnerListingFormState,
 } from "../lib/partner-listing";
 
 // Edits how a partner appears on the public partners site: shown or not,
 // its place in the list, tagline and logo. Saves through the existing
-// PUT /api/partners/:slug (board sign-in), sending only these four fields.
+// PUT /api/partners/:slug (board sign-in), sending only the listing fields
+// the person changed, so a value written after the card opened (onboarding
+// writes the tagline) is never wiped.
 export function PartnerListingCard({ partner }: { partner: PartnerListingFields & Pick<Partner, "slug"> }) {
   const queryClient = useQueryClient();
   const { pushToast } = useToast();
-  const [form, setForm] = useState<PartnerListingFormState>(() => listingFormFromPartner(partner));
+  const stored = listingFormFromPartner(partner);
+  const [base, setBase] = useState<PartnerListingFormState>(stored);
+  const [form, setForm] = useState<PartnerListingFormState>(stored);
   const [invalid, setInvalid] = useState<{ field: keyof PartnerListingFormState; error: string } | null>(null);
 
+  // The partner row changed (a save landed, onboarding finished): refill the
+  // fields the person has not changed. Adjusting state while rendering, as
+  // React recommends over an effect, so the stale values never paint.
+  if (!sameListingForm(base, stored)) {
+    setForm((prev) => refillListingForm(prev, base, stored));
+    setBase(stored);
+  }
+
   const saveMutation = useMutation({
-    mutationFn: (update: PartnerListingFields) => partnersApi.update(partner.slug, update as Partial<Partner>),
+    mutationFn: (update: Partial<PartnerListingFields>) => partnersApi.update(partner.slug, update as Partial<Partner>),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["partners"] });
       pushToast({ title: "Listing saved", tone: "success" });
@@ -41,12 +55,16 @@ export function PartnerListingCard({ partner }: { partner: PartnerListingFields 
   }
 
   function save() {
-    const result = listingUpdateFromForm(form);
+    const result = listingUpdateFromForm(form, base);
     if (!result.ok) {
       setInvalid({ field: result.field, error: result.error });
       return;
     }
     setInvalid(null);
+    if (Object.keys(result.update).length === 0) {
+      pushToast({ title: "Nothing to save", body: "No listing field was changed.", tone: "info" });
+      return;
+    }
     saveMutation.mutate(result.update);
   }
 

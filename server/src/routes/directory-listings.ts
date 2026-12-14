@@ -374,6 +374,48 @@ function invoiceSubscriptionId(inv: StripeInvoiceLike): string | undefined {
   return inv.subscription ?? inv.parent?.subscription_details?.subscription ?? undefined;
 }
 
+// The end of the period an invoice paid for. Stripe documents
+// `invoice.period_end` as "the latest timestamp at which invoice items can be
+// associated with this invoice" and says to "use the line item period to get
+// the service period for each price"; a line's `period` is, "for subscription
+// line items, ... the subscription period" (docs.stripe.com/api/invoices/object,
+// docs.stripe.com/api/invoice-line-item/object). On a first invoice
+// `period_end` is the payment day. So: the latest `period.end` among this
+// subscription's subscription-item lines. Basil and later mark those lines
+// `parent.type = "subscription_item_details"`; before basil, `type =
+// "subscription"` (changelog basil/2025-03-31 "adds new parent field").
+// Returns null when the payload carries no such line.
+type StripeInvoiceLineLike = {
+  type?: string;
+  subscription?: string | null;
+  period?: { end?: number | null } | null;
+  parent?: {
+    type?: string;
+    subscription_item_details?: { subscription?: string | null } | null;
+  } | null;
+};
+
+function invoicePaidPeriodEnd(
+  inv: { lines?: { data?: StripeInvoiceLineLike[] | null } | null },
+  subscriptionId: string,
+): Date | null {
+  let end: number | null = null;
+  for (const line of inv.lines?.data ?? []) {
+    const itemDetails = line.parent?.subscription_item_details;
+    const lineSubscription =
+      line.parent?.type === "subscription_item_details"
+        ? itemDetails?.subscription
+        : line.type === "subscription"
+          ? line.subscription
+          : undefined;
+    if (lineSubscription === undefined) continue;
+    if (lineSubscription != null && lineSubscription !== subscriptionId) continue;
+    const lineEnd = line.period?.end;
+    if (typeof lineEnd === "number" && (end === null || lineEnd > end)) end = lineEnd;
+  }
+  return end === null ? null : new Date(end * 1000);
+}
+
 function subscriptionPeriodEnd(sub: {
   current_period_end?: number | null;
   items?: { data?: Array<{ current_period_end?: number | null }> } | null;
@@ -547,6 +589,7 @@ async function handlePartnerStripeEvent(
         period_start?: number;
         period_end?: number;
         billing_reason?: string;
+        lines?: { data?: StripeInvoiceLineLike[] | null } | null;
       };
       const subscriptionId = invoiceSubscriptionId(inv);
       if (!subscriptionId) return;
@@ -566,9 +609,9 @@ async function handlePartnerStripeEvent(
           subscriptionStatus: "active",
           isPaying: true,
           convertedAt: rows[0].convertedAt ?? sql`now()`,
-          currentPeriodEnd: inv.period_end
-            ? new Date(inv.period_end * 1000)
-            : (rows[0].currentPeriodEnd ?? undefined),
+          // Never invoice.period_end: see invoicePaidPeriodEnd above.
+          currentPeriodEnd:
+            invoicePaidPeriodEnd(inv, subscriptionId) ?? rows[0].currentPeriodEnd ?? undefined,
           updatedAt: sql`now()`,
         })
         .where(eq(partnerCompanies.stripeSubscriptionId, subscriptionId));

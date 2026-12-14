@@ -39,6 +39,16 @@ function isSafeHttpUrl(value: unknown): boolean {
   }
 }
 
+// `featured_order` is a Postgres `integer` column (packages/db/src/schema/
+// partners.ts): outside its range the database write throws and the route
+// answered 500. Null clears it.
+const PG_INTEGER_MIN = -2147483648;
+const PG_INTEGER_MAX = 2147483647;
+function isFeaturedOrder(value: unknown): boolean {
+  if (value === null) return true;
+  return typeof value === "number" && Number.isInteger(value) && value >= PG_INTEGER_MIN && value <= PG_INTEGER_MAX;
+}
+
 export function partnerRoutes(db: Db): Router {
   const router = Router();
 
@@ -416,6 +426,12 @@ export function partnerRoutes(db: Db): Router {
       }
       if ("logoUrl" in body && !isSafeHttpUrl(body.logoUrl)) {
         res.status(400).json({ error: "logoUrl must be a valid http(s) URL" });
+        return;
+      }
+      if ("featuredOrder" in body && !isFeaturedOrder(body.featuredOrder)) {
+        res.status(400).json({
+          error: `featuredOrder must be a whole number from ${PG_INTEGER_MIN} to ${PG_INTEGER_MAX}, or null to clear it`,
+        });
         return;
       }
 

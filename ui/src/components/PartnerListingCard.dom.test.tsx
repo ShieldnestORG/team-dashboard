@@ -6,9 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PartnerListingCard } from "./PartnerListingCard";
 
 // Review of 2026-12-13: the card filled its fields once, when it opened, and
-// always saved all four. Onboarding writes the tagline and logo about a
-// minute after a partner is created (services/partner-onboarding.ts), so
-// "open the CRM tab, wait, tick Show, Save" wiped the tagline to null.
+// always saved all four. Onboarding runs in the background after a partner is
+// created and then writes the tagline (server/src/services/
+// partner-onboarding.ts, step 7), so "open the CRM tab, wait, tick Show,
+// Save" wiped the tagline to null. The logo below stands for any other
+// writer (another tab, a script).
 // The card must refill untouched fields when the partner row changes, and
 // send only the fields the person changed.
 
