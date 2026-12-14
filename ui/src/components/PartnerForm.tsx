@@ -14,7 +14,10 @@ export const INDUSTRIES = [
   "retail", "tech", "realestate", "education", "other",
 ] as const;
 
-export const TIERS = ["proof", "partner", "premium"] as const;
+// The tiers that are sold and billed: the pricing page, the checkout price map
+// (server/src/routes/partner.ts) and the mention quotas
+// (server/src/services/partner-fulfillment-crons.ts) all use these three.
+export const TIERS = ["proof", "performance", "premium"] as const;
 
 export const STATUS_COLORS: Record<string, string> = {
   trial: "bg-yellow-500/20 text-yellow-400 border-yellow-500/30",
@@ -176,6 +179,11 @@ export function PartnerForm({
             value={form.tier}
             onChange={(e) => set("tier", e.target.value)}
           >
+            {/* An old stored tier (e.g. "partner") shows as itself so the
+                dropdown never pretends the row is Proof. Checkout refuses it. */}
+            {!(TIERS as readonly string[]).includes(form.tier) && (
+              <option value={form.tier}>{form.tier} (not sold, pick a tier)</option>
+            )}
             {TIERS.map((t) => (
               <option key={t} value={t}>{t}</option>
             ))}

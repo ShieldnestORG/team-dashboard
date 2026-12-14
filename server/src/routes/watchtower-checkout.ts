@@ -37,6 +37,11 @@ import { logger } from "../middleware/logger.js";
 // runtime backstop, NOT what the public route enforces.
 const ROUTE_PROMPT_CAP = 25;
 const LOOKUP_KEY = "watchtower_monthly";
+// Prompts reach the webhook as JSON inside one Stripe metadata value (Stripe
+// caps a value at 500 characters). JSON cut at this length does not parse and
+// the webhook would create the subscription with zero prompts, so a longer
+// list is refused here instead of cut.
+const PROMPTS_METADATA_MAX = 490;
 
 interface PriceListResponse {
   data: Array<{
@@ -153,6 +158,15 @@ export function watchtowerCheckoutRoutes(db: Db): Router {
       });
       return;
     }
+    const promptsJson = JSON.stringify(prompts);
+    if (promptsJson.length > PROMPTS_METADATA_MAX) {
+      res.status(400).json({
+        error:
+          "Your prompts are too long in total to start checkout. Use fewer or shorter prompts " +
+          `(about ${PROMPTS_METADATA_MAX} characters in all); you can add more after you subscribe.`,
+      });
+      return;
+    }
 
     if (!stripeConfigured()) {
       res.status(503).json({ error: "STRIPE_SECRET_KEY not configured" });
@@ -199,11 +213,10 @@ export function watchtowerCheckoutRoutes(db: Db): Router {
           plan: "watchtower_monthly",
           brandName,
           domain,
-          // Stripe metadata values are capped at 500 chars per key. Prompts
-          // can be long; we JSON.stringify and truncate to be safe. The
-          // webhook handler tolerates a malformed payload by defaulting to
-          // an empty array (handler logs the parse failure).
-          prompts: JSON.stringify(prompts).slice(0, 490),
+          // Stripe metadata values are capped at 500 chars per key; the
+          // length check above refuses anything over PROMPTS_METADATA_MAX,
+          // so the JSON is sent whole and always parses in the webhook.
+          prompts: promptsJson,
           customerEmail: email,
           // Accuracy-judge ground truth (migration 0123). Stripe caps each
           // metadata value at 500 chars; truncate to 490 like `prompts`. The
@@ -213,7 +226,10 @@ export function watchtowerCheckoutRoutes(db: Db): Router {
         },
       });
 
-      res.json({ url: checkoutUrl, sessionId });
+      // `checkoutUrl` is what the storefront signup form reads
+      // (coherencedaddy-landing components/tools/WatchtowerSignup.tsx);
+      // `url` stays for any caller that already reads it.
+      res.json({ url: checkoutUrl, checkoutUrl, sessionId });
     } catch (err) {
       logger.error(
         { err, brandName, domain, promptCount: prompts.length },

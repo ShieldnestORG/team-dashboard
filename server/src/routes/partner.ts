@@ -152,17 +152,21 @@ export function partnerRoutes(db: Db): Router {
         process.env.PARTNER_PUBLIC_CHECKOUT_CANCEL_URL ||
         `https://coherencedaddy.com/partners-pricing?canceled=1`;
 
+      // Same metadata on the Subscription, so renewal / failed-payment /
+      // cancel events route back to handlePartnerStripeEvent.
+      const metadata = {
+        source: "partner_network",
+        partner_slug: slug,
+        partner_id: partner.id,
+        tier: tierInput,
+      };
       const checkoutResult = await createCheckoutSession({
         email,
         priceId,
         successUrl,
         cancelUrl,
-        metadata: {
-          source: "partner_network",
-          partner_slug: slug,
-          partner_id: partner.id,
-          tier: tierInput,
-        },
+        metadata,
+        subscriptionMetadata: metadata,
       });
 
       logger.info({ slug, tier: tierInput }, "partner-network: public enroll checkout created");
@@ -575,34 +579,53 @@ export function partnerRoutes(db: Db): Router {
         performance: "STRIPE_PRICE_PARTNER_PERFORMANCE",
         premium: "STRIPE_PRICE_PARTNER_PREMIUM",
       };
-      const priceIdEnv = tierPriceEnv[partner.tier ?? "proof"] ?? "STRIPE_PRICE_PARTNER_PROOF";
+      // A tier that is not sold (e.g. "partner", which the admin dropdown
+      // offered until 2026-12-13) is refused: it used to fall back to the
+      // Proof price silently while the mention job gave it 0 mentions.
+      const tier = partner.tier ?? "proof";
+      const priceIdEnv = tierPriceEnv[tier];
+      if (!priceIdEnv) {
+        res.status(400).json({
+          error: `Tier '${tier}' is not sold; set the partner's tier to one of: proof, performance, premium`,
+        });
+        return;
+      }
       const priceId = process.env[priceIdEnv];
       if (!priceId) {
         res.status(400).json({
-          error: `No Stripe price configured for tier '${partner.tier ?? "proof"}' (env: ${priceIdEnv})`,
+          error: `No Stripe price configured for tier '${tier}' (env: ${priceIdEnv})`,
         });
         return;
       }
 
+      // Default landing = the partner's own dashboard with its token, the
+      // same page the public sign-up uses. The board page /partners/<slug>
+      // needs a board login the paying partner does not have.
+      const dashBase = process.env.PAPERCLIP_PUBLIC_URL || "https://api.coherencedaddy.com";
+      const dashboardUrl = partner.dashboardToken
+        ? `${dashBase}/partner-dashboard/${slug}?token=${partner.dashboardToken}`
+        : `${dashBase}/partner-dashboard/${slug}`;
       const successUrl =
         process.env.PARTNER_CHECKOUT_SUCCESS_URL ||
-        `${process.env.PAPERCLIP_PUBLIC_URL || "https://api.coherencedaddy.com"}/partners/${slug}?checkout=success`;
-      const cancelUrl =
-        process.env.PARTNER_CHECKOUT_CANCEL_URL ||
-        `${process.env.PAPERCLIP_PUBLIC_URL || "https://api.coherencedaddy.com"}/partners/${slug}`;
+        `${dashboardUrl}${partner.dashboardToken ? "&" : "?"}checkout=success`;
+      const cancelUrl = process.env.PARTNER_CHECKOUT_CANCEL_URL || dashboardUrl;
 
+      // Same metadata on the Subscription, so renewal / failed-payment /
+      // cancel events route back to handlePartnerStripeEvent.
+      const metadata = {
+        source: "partner_network",
+        partner_slug: slug,
+        partner_id: partner.id,
+        tier,
+      };
       const checkoutResult = await createCheckoutSession({
         email: partner.contactEmail,
         priceId,
         successUrl,
         cancelUrl,
         customerId: partner.stripeCustomerId ?? undefined,
-        metadata: {
-          source: "partner_network",
-          partner_slug: slug,
-          partner_id: partner.id,
-          tier: partner.tier ?? "proof",
-        },
+        metadata,
+        subscriptionMetadata: metadata,
       });
 
       // Persist the price ID and status on the partner row so webhook can match it.

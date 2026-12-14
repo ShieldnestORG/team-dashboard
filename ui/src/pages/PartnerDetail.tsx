@@ -14,6 +14,7 @@ import {
   PartnerForm, formFromPartner, formToInput, STATUS_COLORS,
   type PartnerFormState,
 } from "../components/PartnerForm";
+import { PartnerListingCard } from "../components/PartnerListingCard";
 import { partnersApi as siteApi } from "../api/partners";
 import type { PartnerSiteContent, PartnerSiteConfig } from "../api/partners";
 import {
@@ -960,6 +961,9 @@ function CrmTab({
           )}
         </CardContent>
       </Card>
+
+      {/* Public listing: featured, order, tagline, logo (PUT /api/partners/:slug) */}
+      <PartnerListingCard key={partner.slug} partner={partner} />
 
       {/* Partner Access */}
       <Card>

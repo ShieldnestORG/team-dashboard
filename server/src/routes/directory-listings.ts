@@ -338,6 +338,51 @@ export function directoryListingsRoutes(db: Db): Router {
 }
 
 // ---------------------------------------------------------------------------
+// Stripe object shapes across API versions (Stripe changelog, 2025-03-31.basil):
+// - An Invoice's own `metadata` is empty for subscription invoices; the
+//   subscription's metadata is snapshotted on the invoice at
+//   `parent.subscription_details.metadata` (basil and later; the live webhook
+//   endpoints run 2026-06-24.dahlia per docs/deploy/stripe-runbook.md) or
+//   `subscription_details.metadata` (before basil).
+// - The invoice's subscription id moved from `subscription` to
+//   `parent.subscription_details.subscription`.
+// - A Subscription's `current_period_end` moved onto
+//   `items.data[].current_period_end`.
+// ---------------------------------------------------------------------------
+type StripeInvoiceLike = {
+  subscription?: string | null;
+  subscription_details?: { metadata?: Record<string, string> | null } | null;
+  parent?: {
+    subscription_details?: {
+      subscription?: string | null;
+      metadata?: Record<string, string> | null;
+    } | null;
+  } | null;
+};
+
+function stripeEventSource(obj: Record<string, unknown> | undefined): string | undefined {
+  const o = (obj ?? {}) as { metadata?: Record<string, string> | null } & StripeInvoiceLike;
+  return (
+    o.metadata?.source ??
+    o.parent?.subscription_details?.metadata?.source ??
+    o.subscription_details?.metadata?.source ??
+    undefined
+  );
+}
+
+function invoiceSubscriptionId(inv: StripeInvoiceLike): string | undefined {
+  return inv.subscription ?? inv.parent?.subscription_details?.subscription ?? undefined;
+}
+
+function subscriptionPeriodEnd(sub: {
+  current_period_end?: number | null;
+  items?: { data?: Array<{ current_period_end?: number | null }> } | null;
+}): Date | null {
+  const end = sub.current_period_end ?? sub.items?.data?.[0]?.current_period_end;
+  return typeof end === "number" ? new Date(end * 1000) : null;
+}
+
+// ---------------------------------------------------------------------------
 // Partner Network webhook handler (source = 'partner_network')
 // Called inline from directoryListingsWebhookRoutes below.
 // ---------------------------------------------------------------------------
@@ -368,11 +413,11 @@ async function handlePartnerStripeEvent(
       let currentPeriodEnd: Date | null = null;
       if (session.subscription) {
         try {
-          const sub = await stripeRequest<{ current_period_end: number }>(
+          const sub = await stripeRequest<Parameters<typeof subscriptionPeriodEnd>[0]>(
             "GET",
             `/subscriptions/${session.subscription}`,
           );
-          currentPeriodEnd = new Date(sub.current_period_end * 1000);
+          currentPeriodEnd = subscriptionPeriodEnd(sub);
         } catch (err) {
           logger.warn({ err }, "partner-network: subscription fetch failed");
         }
@@ -496,15 +541,15 @@ async function handlePartnerStripeEvent(
 
     case "invoice.payment_succeeded":
     case "invoice.paid": {
-      const inv = obj as {
+      const inv = obj as StripeInvoiceLike & {
         id?: string;
-        subscription?: string;
         amount_paid?: number;
         period_start?: number;
         period_end?: number;
         billing_reason?: string;
       };
-      if (!inv.subscription) return;
+      const subscriptionId = invoiceSubscriptionId(inv);
+      if (!subscriptionId) return;
       const rows = await db
         .select({
           id: partnerCompanies.id,
@@ -512,7 +557,7 @@ async function handlePartnerStripeEvent(
           convertedAt: partnerCompanies.convertedAt,
         })
         .from(partnerCompanies)
-        .where(eq(partnerCompanies.stripeSubscriptionId, inv.subscription))
+        .where(eq(partnerCompanies.stripeSubscriptionId, subscriptionId))
         .limit(1);
       if (rows.length === 0) return;
       await db
@@ -526,7 +571,7 @@ async function handlePartnerStripeEvent(
             : (rows[0].currentPeriodEnd ?? undefined),
           updatedAt: sql`now()`,
         })
-        .where(eq(partnerCompanies.stripeSubscriptionId, inv.subscription));
+        .where(eq(partnerCompanies.stripeSubscriptionId, subscriptionId));
 
       // Skip the initial invoice — it's handled by checkout.session.completed.
       if (inv.billing_reason === "subscription_create") break;
@@ -557,7 +602,7 @@ async function handlePartnerStripeEvent(
             ),
           )
           .innerJoin(affiliates, eq(affiliates.id, referralAttribution.affiliateId))
-          .where(eq(partnerCompanies.stripeSubscriptionId, inv.subscription))
+          .where(eq(partnerCompanies.stripeSubscriptionId, subscriptionId))
           .limit(1);
 
         if (!row) break;
@@ -605,7 +650,7 @@ async function handlePartnerStripeEvent(
         );
       } catch (err) {
         logger.error(
-          { err, subscriptionId: inv.subscription, invoiceId: inv.id },
+          { err, subscriptionId, invoiceId: inv.id },
           "partner-network: recurring commission insert failed (non-fatal)",
         );
       }
@@ -613,12 +658,12 @@ async function handlePartnerStripeEvent(
     }
 
     case "invoice.payment_failed": {
-      const inv = obj as { subscription?: string };
-      if (!inv.subscription) return;
+      const subscriptionId = invoiceSubscriptionId(obj as StripeInvoiceLike);
+      if (!subscriptionId) return;
       await db
         .update(partnerCompanies)
         .set({ subscriptionStatus: "past_due", updatedAt: sql`now()` })
-        .where(eq(partnerCompanies.stripeSubscriptionId, inv.subscription));
+        .where(eq(partnerCompanies.stripeSubscriptionId, subscriptionId));
       break;
     }
 
@@ -750,7 +795,7 @@ export function directoryListingsWebhookRoutes(db: Db): Router {
         data: { object: Record<string, unknown> };
       };
       // Route to the right handler based on metadata.source.
-      const src = (event.data.object as { metadata?: Record<string, string> })?.metadata?.source;
+      const src = stripeEventSource(event.data.object);
 
       if (src === "partner_network") {
         await handlePartnerStripeEvent(db, event);
