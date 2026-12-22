@@ -336,7 +336,7 @@ export function intelService(db: Db) {
             LIMIT 1
           ) l ON true
           WHERE c.directory = ${directory}
-          ORDER BY featured DESC, c.name ASC
+          ORDER BY featured DESC, (l.tier IS NOT DISTINCT FROM 'boosted') DESC, c.name ASC
           LIMIT ${qLimit} OFFSET ${qOffset}
         `)
       : await rawQuery<Record<string, unknown>>(sql`
@@ -350,7 +350,7 @@ export function intelService(db: Db) {
             ORDER BY started_at DESC NULLS LAST, created_at DESC
             LIMIT 1
           ) l ON true
-          ORDER BY featured DESC, c.name ASC
+          ORDER BY featured DESC, (l.tier IS NOT DISTINCT FROM 'boosted') DESC, c.name ASC
           LIMIT ${qLimit} OFFSET ${qOffset}
         `);
 

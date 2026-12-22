@@ -94,6 +94,9 @@ directoryListingMentions
 - Typed name and email are unverified: one line, capped (120 / 254), strict email check
   (`services/public-signup-input.ts`, used by the partner sign-up too). Owner alerts label them "self-reported,
   unverified" and show Stripe's customer name and id separately.
+- Public list order (PDS-05, 2026-12-22): Boosted, then Verified and Featured together by name, then free. **Open
+  owner question:** the pricing page sells Verified ($499) as "everything in Featured" plus premium placement, so it may
+  belong above Featured. Spotlight rotation, listing reports and reviews are not built.
 - The admin list, counts and MRR take a company's live (`active`/`past_due`) listing before a newer unpaid one.
 - Migration 0160 must be applied before this code is deployed.
 - The welcome mail links to `directory.coherencedaddy.com`, `/directory-pricing` and `/partners-pricing` (audit PDS-09).

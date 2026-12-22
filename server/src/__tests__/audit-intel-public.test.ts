@@ -71,4 +71,21 @@ describeDb("public intel company endpoints (real SQL)", () => {
       ].sort(),
     );
   });
+
+  it.each(["", "?directory=crypto&"])("orders boosted, then other paid listings, then the rest (%s)", async (qs) => {
+    await db.execute(sql`
+      INSERT INTO intel_companies (slug, name, category, directory, description) VALUES
+        ('o-free', 'A Free', 'l1', 'crypto', 'd'), ('o-featured', 'B Featured', 'l1', 'crypto', 'd'),
+        ('o-verified', 'C Verified', 'l1', 'crypto', 'd'), ('o-boosted', 'D Boosted', 'l1', 'crypto', 'd')
+      ON CONFLICT (slug) DO NOTHING`);
+    await db.execute(sql`
+      INSERT INTO directory_listings (company_id, tier, status, monthly_price_cents)
+      SELECT c.id, t.tier, 'active', 100 FROM intel_companies c
+      JOIN (VALUES ('o-featured', 'featured'), ('o-verified', 'verified'), ('o-boosted', 'boosted')) AS t(slug, tier)
+        ON t.slug = c.slug
+      WHERE NOT EXISTS (SELECT 1 FROM directory_listings l WHERE l.company_id = c.id)`);
+    const res = await request(local.via(app)).get(`/api/intel/companies${qs || "?"}limit=50`);
+    const order = res.body.companies.map((c: { slug: string }) => c.slug).filter((s: string) => s.startsWith("o-"));
+    expect(order).toEqual(["o-boosted", "o-featured", "o-verified", "o-free"]);
+  });
 });
