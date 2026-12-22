@@ -24,13 +24,13 @@ import { logger } from "../middleware/logger.js";
 // ---------------------------------------------------------------------------
 
 // Unauthenticated writes: each makes a database row, and checkout a Stripe
-// session. Same numbers as authRateLimit, but its own counter: behind the
-// storefront rewrite many visitors share one address, and sharing the sign-in
-// counter would let buy clicks block sign-ins.
+// session. These arrive through the storefront's rewrite, so many buyers share
+// one address: this ceiling only stops a runaway script. A real per-visitor
+// limit waits for the forwarded-client-IP design.
 const publicWriteLimit = () =>
   rateLimit({
     windowMs: 60_000,
-    max: 20,
+    max: 300,
     standardHeaders: true,
     legacyHeaders: false,
     message: { error: "Too many requests. Please try again in a minute." },
@@ -38,6 +38,18 @@ const publicWriteLimit = () =>
 
 // A real free-audit result is at most three pages of 60,000 characters.
 const MAX_AUDIT_RESULT_CHARS = 1_000_000;
+
+// What the public writes will store. Returns the message to refuse with, or null.
+function badInput(url: string, email: string | undefined): string | null {
+  const protocol = URL.canParse(url) ? new URL(url).protocol : "";
+  if (url.length > 2048 || (protocol !== "http:" && protocol !== "https:")) {
+    return "url must be a web address (http or https) of at most 2048 characters";
+  }
+  if (email && (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
+    return "email must be a valid address of at most 254 characters";
+  }
+  return null;
+}
 
 // Server-to-server proof for reads that answer about a person, with the key
 // already shared with the storefront. The signed text names its purpose, method,
@@ -122,6 +134,11 @@ export function creditscoreRoutes(db: Db): Router {
 
     if (!tier || !url) {
       res.status(400).json({ error: "tier and url required" });
+      return;
+    }
+    const refusal = badInput(url, email);
+    if (refusal) {
+      res.status(400).json({ error: refusal });
       return;
     }
     try {
@@ -729,10 +746,15 @@ export function creditscoreRoutes(db: Db): Router {
   router.post("/audit/store", publicWriteLimit(), async (req: Request, res: Response) => {
     const url = typeof req.body?.url === "string" ? req.body.url : "";
     const email =
-      typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : undefined;
+      typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() || undefined : undefined;
     const result = req.body?.result;
     if (!url || !result || typeof result !== "object") {
       res.status(400).json({ error: "url and result required" });
+      return;
+    }
+    const refusal = badInput(url, email);
+    if (refusal) {
+      res.status(400).json({ error: refusal });
       return;
     }
     if (JSON.stringify(result).length > MAX_AUDIT_RESULT_CHARS) {

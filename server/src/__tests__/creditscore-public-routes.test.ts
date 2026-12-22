@@ -107,9 +107,9 @@ describe("public writes (SS-11)", () => {
   it.each([
     ["/api/creditscore/checkout", { tier: "report_onetime", url: "https://acme.test" }],
     ["/api/creditscore/audit/store", { url: "https://acme.test", result }],
-  ])("stops one address at 20 calls a minute on %s", async (path, body) => {
+  ])("only stops a runaway: 300 calls a minute from one shared address on %s", async (path, body) => {
     const agent = request(local.via(makeApp()));
-    for (let i = 0; i < 20; i++) expect((await agent.post(path).send(body)).status).toBe(200);
+    for (let i = 0; i < 300; i++) expect((await agent.post(path).send(body)).status).toBe(200);
     const res = await agent.post(path).send(body);
     expect(res.status).toBe(429);
     expect(res.body.error).toMatch(/try again/i);
@@ -189,5 +189,44 @@ describe("GET /api/creditscore/report/:id is shareable, so it names nobody", () 
       ["breakdown", "competitors", "pagesScraped", "recommendations", "scannedAt", "score", "url"],
     );
     for (const hidden of ["buyer@acme.test", "sub-row-1", "page text"]) expect(res.text).not.toContain(hidden);
+  });
+});
+
+describe("public writes bound what they store", () => {
+  const result = { score: 50, pagesScraped: 1, rawData: [] };
+  const routes = [
+    ["/api/creditscore/checkout", { tier: "report_onetime", url: "https://acme.test" }],
+    ["/api/creditscore/audit/store", { url: "https://acme.test", result }],
+  ] as const;
+
+  beforeEach(() => vi.clearAllMocks());
+
+  it.each([
+    ["an email over 254 characters", { email: `${"a".repeat(250)}@b.co` }, /email/i],
+    ["an email that is not an address", { email: "not-an-address" }, /email/i],
+    ["a url over 2048 characters", { url: `https://acme.test/${"a".repeat(2040)}` }, /web address/i],
+    ["a url that is not http", { url: "javascript:alert(1)" }, /web address/i],
+    ["a url with no scheme", { url: "acme.test" }, /web address/i],
+  ])("refuses %s on both routes", async (_label, bad, message) => {
+    for (const [path, body] of routes) {
+      const res = await request(local.via(makeApp())).post(path).send({ ...body, ...bad });
+      expect(res.status).toBe(400);
+      expect(res.body.error).toMatch(message);
+    }
+    expect(mocks.createCheckout).not.toHaveBeenCalled();
+    expect(mocks.storeAuditResult).not.toHaveBeenCalled();
+  });
+
+  it("accepts an ordinary address, and a blank one as none", async () => {
+    for (const email of ["Buyer@Acme.test", "  "]) {
+      const res = await request(local.via(makeApp()))
+        .post("/api/creditscore/checkout")
+        .send({ tier: "report_onetime", url: "https://acme.test", email });
+      expect(res.status).toBe(200);
+    }
+    expect(mocks.createCheckout.mock.calls.map((c) => (c as unknown as [{ email?: string }])[0].email)).toEqual([
+      "buyer@acme.test",
+      undefined,
+    ]);
   });
 });

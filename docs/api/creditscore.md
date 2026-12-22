@@ -58,7 +58,8 @@ Public. Storefront (`coherencedaddy-landing`) proxies this from `freetools.coher
 ```
 
 **Errors** (since 2026-12-22 the body never carries internal error text)
-- `429` — more than 20 calls a minute from one address (`POST /checkout` and `POST /audit/store`, each counted on its own)
+- `429` — more than 300 calls a minute from one address (`POST /checkout` and `POST /audit/store`, each counted on its own). Buyers reach these through the storefront rewrite and share addresses, so this only stops a runaway; there is no per-visitor limit yet
+- `400` — `url` not `http`/`https` or over 2048 characters; `email` (optional) not an address or over 254 characters
 - `413` — `POST /audit/store` only: `result` is over 1,000,000 characters of JSON
 - `400` — `tier` or `url` missing / invalid URL
 - `501` — plan has no Stripe price configured (shouldn't happen in prod)
