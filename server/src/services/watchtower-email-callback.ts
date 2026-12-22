@@ -46,6 +46,11 @@ export interface WatchtowerWeeklyDigestData {
    */
   manageSubscriptionUrl: string;
   /**
+   * How many answers named each competitor (migration 0159), comparable to
+   * `totalMentions`. Present only when the subscriber named competitors.
+   */
+  competitors?: Array<{ name: string; mentions: number }>;
+  /**
    * Google-rank entries (migration 0119). Optional and backwards-compatible:
    * present only for trackRank subscriptions. The storefront digest template
    * renders a "Google rank" section when this is a non-empty array.

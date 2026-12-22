@@ -23,6 +23,8 @@ vi.mock("../services/watchtower-engines/index.js", () => ({
 
 // eslint-disable-next-line import/first
 import { runWeeklyWatchtowerJobs } from "../services/watchtower-cron.js";
+// eslint-disable-next-line import/first
+import { handleWatchtowerCheckout } from "../services/watchtower-stripe-handler.js";
 
 let testDb: NoPgvectorTestDatabase;
 let fetchMock: ReturnType<typeof vi.fn>;
@@ -109,5 +111,46 @@ describe("the owner hears about a digest that did not arrive (WT-2)", () => {
     const summary = await runWeeklyWatchtowerJobs(testDb.db);
     expect(summary.skippedNoRecipient).toBe(1);
     expect(alerts()).toHaveLength(1);
+  });
+});
+
+function checkoutSession(metadata: Record<string, string> = {}) {
+  return {
+    id: "cs_wt",
+    customer: "cus_wt",
+    subscription: "sub_wt",
+    customer_details: { email: "Owner@Acme.test" },
+    metadata: {
+      product: "watchtower",
+      brandName: "Acme",
+      domain: "acme.test",
+      prompts: JSON.stringify(["best crm"]),
+      ...metadata,
+    },
+  };
+}
+
+describe("competitors named at checkout reach the digest (WT-1)", () => {
+  async function digestData() {
+    await runWeeklyWatchtowerJobs(testDb.db);
+    const digests = sentEnvelopes().filter((e) => e.kind === "watchtower_weekly_digest");
+    expect(digests).toHaveLength(1);
+    return digests[0]!.data;
+  }
+
+  it("stores them and counts the answers that name each one", async () => {
+    await handleWatchtowerCheckout(testDb.db, checkoutSession({ competitors: JSON.stringify(["Globex", "Initech"]) }));
+    mocks.answer = "Try Acme or globex.";
+    const [row] = await testDb.db.select().from(watchtowerSubscriptions);
+    expect(row!.competitors).toEqual(["Globex", "Initech"]);
+    expect((await digestData()).competitors).toEqual([
+      { name: "Globex", mentions: 1 },
+      { name: "Initech", mentions: 0 },
+    ]);
+  });
+
+  it("leaves the digest as it was for a subscriber who named none", async () => {
+    await handleWatchtowerCheckout(testDb.db, checkoutSession());
+    expect(await digestData()).not.toHaveProperty("competitors");
   });
 });

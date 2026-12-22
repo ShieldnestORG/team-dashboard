@@ -58,6 +58,9 @@ export const watchtowerSubscriptions = pgTable("watchtower_subscriptions", {
   // contradictions (see watchtower-accuracy-judge.ts). Nullable + additive:
   // subscriptions without ground truth skip the judge entirely.
   groundTruth: text("ground_truth"),
+  // Competitor names typed at checkout (migration 0159), string[] of at most 5.
+  // The weekly run counts the answers that name each one. Null = none named.
+  competitors: jsonb("competitors"),
   createdAt: timestamp("created_at", { withTimezone: true })
     .notNull()
     .defaultNow(),

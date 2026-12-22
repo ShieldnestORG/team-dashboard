@@ -136,6 +136,11 @@ export interface RunSummary {
    */
   rank?: RankEntry[];
   /**
+   * Answers naming each of the subscription's competitors (migration 0159),
+   * same substring rule as the brand. Omitted when none are stored.
+   */
+  competitors?: Array<{ name: string; mentions: number }>;
+  /**
    * Hallucination / accuracy alerts (Watchtower accuracy judge, migration
    * 0123). Present only for subscriptions that supplied `ground_truth` AND
    * where the Haiku judge flagged at least one engine answer as contradicting
@@ -661,6 +666,15 @@ export async function runSubscription(
     const summary = buildSummary(outputs, enginesUsed, skippedEngines);
     if (rankEntries) summary.rank = rankEntries;
     if (accuracyAlerts?.length) summary.accuracyAlerts = accuracyAlerts;
+    const competitorNames = Array.isArray(sub.competitors)
+      ? (sub.competitors as unknown[]).filter((c): c is string => typeof c === "string" && c.trim() !== "")
+      : [];
+    if (competitorNames.length > 0) {
+      summary.competitors = competitorNames.map((name) => ({
+        name,
+        mentions: outputs.filter((o) => detectMention(o.text, name, null).mentioned).length,
+      }));
+    }
 
     const [runRow] = await tx
       .insert(watchtowerRuns)

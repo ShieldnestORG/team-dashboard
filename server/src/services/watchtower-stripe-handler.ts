@@ -166,6 +166,16 @@ export async function handleWatchtowerCheckout(
     );
   }
 
+  // Validated at checkout; absent when the buyer named no competitors.
+  let competitors: string[] = [];
+  try {
+    const parsed = metadata.competitors ? JSON.parse(metadata.competitors) : [];
+    if (Array.isArray(parsed)) competitors = parsed.filter((c): c is string => typeof c === "string" && c !== "");
+  } catch (err) {
+    logger.warn({ err, sessionId: session.id }, "watchtower-stripe-handler: failed to parse competitors metadata");
+  }
+  const withCompetitors = competitors.length > 0 ? { competitors } : {};
+
   // Resolve account_id BEFORE the upsert so the subscription row points at
   // the customer_accounts row from creation. This is what watchtower-cron's
   // resolveWatchtowerRecipient() joins on to find the digest recipient — if
@@ -202,6 +212,7 @@ export async function handleWatchtowerCheckout(
         domain,
         prompts,
         groundTruth,
+        ...withCompetitors,
         stripeCustomerId,
         email,
         accountId,
@@ -217,6 +228,7 @@ export async function handleWatchtowerCheckout(
         domain,
         prompts,
         groundTruth,
+        ...withCompetitors,
         status: "active",
         frequency: "weekly",
         plan: "watchtower_monthly",

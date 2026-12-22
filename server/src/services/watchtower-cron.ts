@@ -199,6 +199,8 @@ export function buildWeeklyDigestData(
     reportUrl,
     dashboardUrl: buildDashboardRunUrl(result.runId),
     manageSubscriptionUrl: buildManageSubscriptionUrl(),
+    // Present only when competitors were named at checkout (migration 0159).
+    ...(summary.competitors && summary.competitors.length > 0 ? { competitors: summary.competitors } : {}),
     // Present only for trackRank subscriptions (migration 0119); omitted
     // otherwise so the digest payload is unchanged for existing customers.
     ...(summary.rank && summary.rank.length > 0 ? { rank: summary.rank } : {}),

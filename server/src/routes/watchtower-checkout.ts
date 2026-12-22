@@ -42,6 +42,8 @@ const LOOKUP_KEY = "watchtower_monthly";
 // the webhook would create the subscription with zero prompts, so a longer
 // list is refused here instead of cut.
 const PROMPTS_METADATA_MAX = 490;
+const COMPETITORS_MAX = 5;
+const COMPETITOR_NAME_MAX = 80;
 
 interface PriceListResponse {
   data: Array<{
@@ -99,6 +101,8 @@ interface CheckoutBody {
   // judge (migration 0123). Optional + backwards-compatible — absent bodies
   // produce a byte-identical metadata object (no ground_truth key).
   groundTruth?: unknown;
+  // Names to count beside the brand in the weekly digest (migration 0159).
+  competitors?: unknown;
 }
 
 function asString(v: unknown): string {
@@ -115,6 +119,21 @@ function asPrompts(v: unknown): string[] | null {
     cleaned.push(trimmed);
   }
   return cleaned;
+}
+
+// Trimmed names without repeats (case ignored); [] when none, null when invalid.
+function asCompetitors(v: unknown): string[] | null {
+  if (v === undefined || v === null) return [];
+  if (!Array.isArray(v)) return null;
+  const names = new Map<string, string>();
+  for (const item of v) {
+    if (typeof item !== "string") return null;
+    const name = item.trim();
+    if (!name) continue;
+    if (name.length > COMPETITOR_NAME_MAX) return null;
+    if (!names.has(name.toLowerCase())) names.set(name.toLowerCase(), name);
+  }
+  return names.size > COMPETITORS_MAX ? null : [...names.values()];
 }
 
 // The caller's returnUrl becomes Stripe's success address, so only our own https
@@ -151,6 +170,7 @@ export function watchtowerCheckoutRoutes(db: Db): Router {
     const returnUrl = ownReturnUrl(asString(body.returnUrl));
     const groundTruth = asString(body.groundTruth);
     const prompts = asPrompts(body.prompts);
+    const competitors = asCompetitors(body.competitors);
 
     // Validation
     if (!brandName) {
@@ -185,6 +205,15 @@ export function watchtowerCheckoutRoutes(db: Db): Router {
         error:
           "Your prompts are too long in total to start checkout. Use fewer or shorter prompts " +
           `(about ${PROMPTS_METADATA_MAX} characters in all); you can add more after you subscribe.`,
+      });
+      return;
+    }
+
+    const competitorsJson = competitors?.length ? JSON.stringify(competitors) : "";
+    // Same 500-character metadata cap as prompts.
+    if (competitors === null || competitorsJson.length > PROMPTS_METADATA_MAX) {
+      res.status(400).json({
+        error: `competitors must be at most ${COMPETITORS_MAX} short names (${COMPETITOR_NAME_MAX} characters each)`,
       });
       return;
     }
@@ -244,6 +273,7 @@ export function watchtowerCheckoutRoutes(db: Db): Router {
           // judge tolerates a clipped reference. Only included when supplied
           // so subscriptions without ground truth keep an unchanged payload.
           ...(groundTruth ? { ground_truth: groundTruth.slice(0, 490) } : {}),
+          ...(competitorsJson ? { competitors: competitorsJson } : {}),
         },
       });
 

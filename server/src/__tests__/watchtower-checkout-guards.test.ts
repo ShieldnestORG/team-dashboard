@@ -100,3 +100,29 @@ describe("sign-up closed (WT-2)", () => {
     expect(mocks.checkout).not.toHaveBeenCalled();
   });
 });
+
+describe("competitors (WT-1)", () => {
+  it("sends them on to the webhook, trimmed and without repeats", async () => {
+    const res = await post({ competitors: [" Globex ", "globex", "", "Initech"] });
+    expect(res.status).toBe(200);
+    expect(checkoutArgs().metadata.competitors).toBe(JSON.stringify(["Globex", "Initech"]));
+  });
+
+  it("leaves the metadata as it was when none are named", async () => {
+    await post({ competitors: [] });
+    expect(checkoutArgs().metadata).not.toHaveProperty("competitors");
+  });
+
+  it.each([
+    ["not an array", "Globex"],
+    ["not strings", [1]],
+    ["more than five", ["a", "b", "c", "d", "e", "f"]],
+    ["a name over 80 characters", ["x".repeat(81)]],
+    ["too long to travel in metadata", Array.from({ length: 5 }, (_, i) => `${i}${'"'.repeat(70)}`)],
+  ])("refuses %s before any Stripe call", async (_label, competitors) => {
+    const res = await post({ competitors });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/competitors/i);
+    expect(mocks.checkout).not.toHaveBeenCalled();
+  });
+});
