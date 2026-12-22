@@ -64,7 +64,7 @@ import {
   type UniversityPlanKey,
 } from "../services/university-founding.js";
 import { emailHasUniversityAccess } from "../services/university-access.js";
-import { UNIVERSITY_MANAGE_BILLING_URL } from "../services/university-email.js";
+import { customerPortalService } from "../services/customer-portal.js";
 import { logger } from "../middleware/logger.js";
 
 // Per-plan, per-tier Stripe price resolution. Each price resolves by its own
@@ -290,6 +290,16 @@ function asOwnReturnUrl(v: unknown): string {
   }
 }
 
+const SIGN_IN_MAIL_COOLDOWN_MS = 15 * 60 * 1000;
+
+// What a client may learn about a failure: a database code or an error class,
+// never the message. The full error goes to the logger only.
+function errorKind(err: unknown): string {
+  const e = err as { cause?: { code?: unknown }; code?: unknown; name?: unknown };
+  const kind = String(e?.cause?.code ?? e?.code ?? e?.name ?? "");
+  return /^[A-Za-z0-9_]{1,40}$/.test(kind) ? kind : "Error";
+}
+
 export function universityCheckoutRoutes(db: Db): Router {
   const router = Router();
 
@@ -406,6 +416,24 @@ export function universityCheckoutRoutes(db: Db): Router {
     }
   });
 
+  // Mail an existing member their way in, at most once per window: this route is
+  // public and must not be usable to flood an inbox. Not awaited, so the answer
+  // does not wait on the mailer.
+  const signInMailedAt = new Map<string, number>();
+  function mailSignInLink(email: string): void {
+    const now = Date.now();
+    for (const [address, at] of signInMailedAt) {
+      if (now - at >= SIGN_IN_MAIL_COOLDOWN_MS) signInMailedAt.delete(address);
+    }
+    if (signInMailedAt.has(email)) return;
+    signInMailedAt.set(email, now);
+    void customerPortalService(db)
+      .createMagicLink(email)
+      .catch((err) => {
+        logger.error({ err, email }, "university-checkout: member sign-in mail failed");
+      });
+  }
+
   router.post("/checkout", async (req: Request, res: Response) => {
     const body = (req.body ?? {}) as CheckoutBody;
     const email = asString(body.email).toLowerCase();
@@ -438,27 +466,6 @@ export function universityCheckoutRoutes(db: Db): Router {
 
     if (!stripeConfigured()) {
       res.status(503).json({ error: "STRIPE_SECRET_KEY not configured" });
-      return;
-    }
-
-    // A second subscription on the same email would bill the member twice.
-    // An unknown answer refuses, like the member count below.
-    try {
-      if (await emailHasUniversityAccess(db, email)) {
-        res.status(409).json({
-          error: "already_member",
-          message:
-            "This email already has an active membership. Sign in to Billing to manage it.",
-          billingUrl: UNIVERSITY_MANAGE_BILLING_URL,
-        });
-        return;
-      }
-    } catch (err) {
-      logger.error(
-        { err, email },
-        "university-checkout: membership lookup failed — refusing checkout rather than risking a double charge",
-      );
-      res.status(503).json({ error: "membership lookup unavailable — try again shortly" });
       return;
     }
 
@@ -555,6 +562,26 @@ export function universityCheckoutRoutes(db: Db): Router {
         return;
       }
 
+      // A second subscription on the same email would bill the member twice.
+      // The answer must not say whether an address is a member, so there is no
+      // error: no session, a neutral body, and the sign-in link goes to the
+      // address itself. Checked last, so every earlier answer (price_changed,
+      // 503) is the same for members and non-members.
+      try {
+        if (await emailHasUniversityAccess(db, email)) {
+          mailSignInLink(email);
+          res.json({ status: "check_email", message: "Check your email to continue." });
+          return;
+        }
+      } catch (err) {
+        logger.error(
+          { err, email },
+          "university-checkout: membership lookup failed — refusing checkout rather than risking a double charge",
+        );
+        res.status(503).json({ error: "membership lookup unavailable — try again shortly" });
+        return;
+      }
+
       const metadata: Record<string, string> = {
         product: "university",
         plan: planKey,
@@ -619,7 +646,10 @@ export function universityCheckoutRoutes(db: Db): Router {
         { err, email },
         "university-checkout: create session failed",
       );
-      res.status(500).json({ error: (err as Error).message });
+      res.status(500).json({
+        error: "Could not start checkout. Please try again.",
+        code: errorKind(err),
+      });
     }
   });
 
@@ -679,7 +709,11 @@ export function universityWebhookRouter(db: Db): Router {
           { err, eventId: event.id, eventType: event.type },
           "university-webhook: handler failed",
         );
-        res.status(500).json({ error: (err as Error).message });
+        res.status(500).json({
+          error: "webhook handler failed",
+          eventId: event.id,
+          code: errorKind(err),
+        });
       }
     },
   );

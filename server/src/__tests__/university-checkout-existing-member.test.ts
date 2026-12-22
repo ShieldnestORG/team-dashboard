@@ -1,16 +1,19 @@
 // ---------------------------------------------------------------------------
 // Coherent Ones University — checkout refuses a second subscription.
 //
-// An email that already has an active or past_due membership gets 409
-// `already_member` and NO Stripe call is made. Real embedded Postgres (the
-// status filter is under test); Stripe is stubbed.
+// An email that already has an active or past_due membership creates NO Stripe
+// session. The answer is neutral (`check_email`) so it does not say whether an
+// address is a member; the sign-in link goes to the address itself. Real
+// embedded Postgres (the status filter is under test); Stripe and the mailer are
+// stubbed.
 // ---------------------------------------------------------------------------
 
 import express from "express";
 import request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { checkoutSpy, stripeSpy } = vi.hoisted(() => ({
+const { checkoutSpy, stripeSpy, mailSpy } = vi.hoisted(() => ({
+  mailSpy: vi.fn(async (_envelope: { kind: string; to: string }) => undefined),
   checkoutSpy: vi.fn(async () => ({
     checkoutUrl: "https://checkout.stripe.test/session",
     sessionId: "cs_test_123",
@@ -24,6 +27,9 @@ vi.mock("../services/stripe-client.js", () => ({
   universityStripeKey: () => "rk_test_university",
   stripeRequest: stripeSpy,
   verifyStripeSignature: () => true,
+}));
+vi.mock("../services/creditscore-email-callback.js", () => ({
+  sendCreditscoreEmail: mailSpy,
 }));
 vi.mock("../services/stripe-checkout.js", () => ({
   createCheckoutSession: checkoutSpy,
@@ -81,6 +87,7 @@ describeDb("POST /api/university/checkout — existing member (integration)", ()
   beforeEach(() => {
     checkoutSpy.mockClear();
     stripeSpy.mockClear();
+    mailSpy.mockClear();
   });
 
   afterAll(async () => {
@@ -90,19 +97,30 @@ describeDb("POST /api/university/checkout — existing member (integration)", ()
   const checkout = (email: string) =>
     request(local.via(app)).post("/api/university/checkout").send({ email });
 
-  it.each(["active@existing.test", "past_due@existing.test", "  Active@Existing.TEST "])(
-    "409 already_member for %s, with no Stripe call",
-    async (email) => {
+  it.each([
+    ["active@existing.test", "active@existing.test"],
+    ["past_due@existing.test", "past_due@existing.test"],
+  ])(
+    "%s gets the neutral answer, no Stripe session, and one sign-in mail",
+    async (email, to) => {
       const res = await checkout(email);
 
-      expect(res.status).toBe(409);
+      expect(res.status).toBe(200);
       expect(res.body).toEqual({
-        error: "already_member",
-        message: expect.any(String),
-        billingUrl: "https://app.coherencedaddy.com/billing",
+        status: "check_email",
+        message: "Check your email to continue.",
       });
       expect(checkoutSpy).not.toHaveBeenCalled();
-      expect(stripeSpy).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(mailSpy).toHaveBeenCalledTimes(1));
+      expect(mailSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: "portal_magic_link", to }),
+      );
+
+      // Asking again (any letter case) answers the same and mails no more.
+      const again = await checkout(`  ${email.toUpperCase()} `);
+      expect(again.body).toEqual(res.body);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(mailSpy).toHaveBeenCalledTimes(1);
     },
   );
 
@@ -112,7 +130,9 @@ describeDb("POST /api/university/checkout — existing member (integration)", ()
       const res = await checkout(email);
 
       expect(res.status).toBe(200);
+      expect(res.body.url).toBe("https://checkout.stripe.test/session");
       expect(checkoutSpy).toHaveBeenCalledTimes(1);
+      expect(mailSpy).not.toHaveBeenCalled();
     },
   );
 });
