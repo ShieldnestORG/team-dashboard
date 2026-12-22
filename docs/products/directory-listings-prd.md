@@ -91,6 +91,8 @@ directoryListingMentions
   automatically and the badge shows as soon as payment lands**: a person has to check, and cancel the listing if the
   buyer does not own the company.
 - Migration 0159 must be applied before this code is deployed.
+- The welcome mail links to `directory.coherencedaddy.com`, `/directory-pricing` and `/partners-pricing` (audit PDS-09).
+  It no longer promises monthly analytics reports: no code sends them (PDS-05).
 
 ---
 

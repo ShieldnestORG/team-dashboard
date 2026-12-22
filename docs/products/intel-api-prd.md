@@ -89,6 +89,15 @@ Intel API is included in the **AEO Scale** bundle and **All-Inclusive** package.
 
 ---
 
+## Key email links (2026-12-22, audit PDS-09)
+
+The key email lists only endpoints `routes/intel.ts` serves (companies, search, company, price history, company news)
+and links to `https://api.coherencedaddy.com/intel/pricing`. There is no public API docs page: the old
+`api.coherencedaddy.com/docs` button had no route behind it. Plan changes and cancellations are by email to
+info@coherencedaddy.com.
+
+---
+
 ## Upsell / Cross-Sell
 
 - Free tier users hitting quota limit → upgrade prompt inline in API response headers (`X-Quota-Remaining`, `X-Upgrade-URL`)

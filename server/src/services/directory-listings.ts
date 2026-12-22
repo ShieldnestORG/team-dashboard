@@ -668,7 +668,7 @@ export function directoryListingsService(db: Db) {
               companyName: c.name,
               listingTier: tierLabel,
               directoryUrl: `https://directory.coherencedaddy.com`,
-              dashboardUrl: `https://coherencedaddy.com/intel`,
+              dashboardUrl: `https://coherencedaddy.com/directory-pricing`,
             });
           }
           // Anyone can buy a listing for any company, and the badge shows as

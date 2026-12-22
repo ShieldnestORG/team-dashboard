@@ -131,6 +131,9 @@ describeDb("public directory enroll (real SQL)", () => {
     expect((await paid(`cs_test_${session}`)).status).toBe(200);
     expect(mocks.send).toHaveBeenCalledTimes(1);
     expect((mocks.send.mock.calls[0] as unknown[])[1]).toBe("buyer@globex.test");
+    expect((mocks.send.mock.calls[0] as unknown[])[2]).toMatchObject({
+      dashboardUrl: "https://coherencedaddy.com/directory-pricing",
+    });
     expect(await companyContact("globex")).toEqual({ contact_email: "real-owner@globex.test", contact_name: null });
 
     expect(mocks.alert).toHaveBeenCalledTimes(1);

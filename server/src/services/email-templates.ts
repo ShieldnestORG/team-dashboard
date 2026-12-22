@@ -210,10 +210,13 @@ export async function sendPasswordResetEmail(to: string, resetUrl: string): Prom
 // Template builders
 // ---------------------------------------------------------------------------
 
+// Served by this app (ui/src/App.tsx, public route).
+const INTEL_PRICING_URL = "https://api.coherencedaddy.com/intel/pricing";
+
 function buildDirectoryWelcome(vars: EmailVars): Built {
   const tier = vars.listingTier ?? "Featured";
   const dirUrl = vars.directoryUrl ?? "https://directory.coherencedaddy.com";
-  const dashUrl = vars.dashboardUrl ?? "https://coherencedaddy.com/intel";
+  const dashUrl = vars.dashboardUrl ?? "https://coherencedaddy.com/directory-pricing";
   const name = vars.companyName ?? vars.recipientName ?? "there";
 
   const subject = `Your ${tier} listing is live on the Coherence Daddy Directory!`;
@@ -226,14 +229,14 @@ function buildDirectoryWelcome(vars: EmailVars): Built {
     ${bulletList([
       h`Your company card appears with a <strong>${tier}</strong> badge in search results`,
       "Our AI content engine will begin weaving your brand into relevant articles",
-      "Monthly analytics reports will land in your inbox automatically",
     ])}
 
     ${ctaButton(dirUrl, "View Your Listing →")}
-    ${secondaryLink(dashUrl, "Manage your subscription")}
+    ${secondaryLink(dashUrl, "Listing plans")}
+    ${note(h`To change or cancel your listing, email ${mailto("info@coherencedaddy.com")}.`)}
 
     ${rule()}
-    ${note(h`Want more? The ${link("https://coherencedaddy.com/partner-network", "Partner Network")} drives targeted traffic to your site through AI-generated content and tracked redirect links.`)}
+    ${note(h`Want more? The ${link("https://coherencedaddy.com/partners-pricing", "Partner Network")} drives targeted traffic to your site through AI-generated content and tracked redirect links.`)}
   `;
 
   return customer(subject, body);
@@ -241,7 +244,7 @@ function buildDirectoryWelcome(vars: EmailVars): Built {
 
 function buildPartnerWelcome(vars: EmailVars): Built {
   const name = vars.companyName ?? vars.recipientName ?? "there";
-  const dashUrl = vars.partnerDashboardUrl ?? "https://coherencedaddy.com/partner-dashboard";
+  const dashUrl = vars.partnerDashboardUrl ?? "https://coherencedaddy.com/partners-pricing";
   const token = vars.partnerToken;
 
   const subject = "Welcome to the Coherence Daddy Partner Network!";
@@ -273,7 +276,6 @@ function buildPartnerWelcome(vars: EmailVars): Built {
 function buildIntelWelcome(vars: EmailVars): Built {
   const plan = vars.planName ?? "Starter";
   const apiKey = vars.apiKey ?? "";
-  const docsUrl = vars.docsUrl ?? "https://coherencedaddy.com/intel/docs";
 
   const subject = `Your Coherence Daddy Intel API key — ${plan}`;
 
@@ -291,12 +293,15 @@ function buildIntelWelcome(vars: EmailVars): Built {
     ${bulletList([
       h`${code("/api/intel/companies")} — 530+ tracked projects`,
       h`${code("/api/intel/search")} — full-text + vector search`,
-      h`${code("/api/intel/prices")} — hourly price updates`,
-      h`${code("/api/intel/news")} — aggregated news + social signals`,
+      h`${code("/api/intel/company/:slug")} — one project’s profile and latest reports`,
+      h`${code("/api/intel/company/:slug/price-history")} — price history`,
+      h`${code("/api/intel/company/:slug/news")} — news for one project`,
     ])}
 
-    ${ctaButton(docsUrl, "Read the Docs →")}
-    ${secondaryLink("https://coherencedaddy.com/intel/billing", "Manage your subscription")}
+    ${vars.docsUrl
+      ? ctaButton(vars.docsUrl, "Read the Docs →")
+      : ctaButton(INTEL_PRICING_URL, "See Plans and Limits →")}
+    ${note(h`To change or cancel your plan, email ${mailto("info@coherencedaddy.com")}.`)}
 
     ${rule()}
     ${note("If you didn’t sign up, reply to this email and we’ll revoke the key immediately.")}
@@ -327,7 +332,7 @@ function buildCheckoutReminder(vars: EmailVars): Built {
 function buildRenewalReminder(vars: EmailVars): Built {
   const subName = vars.subscriptionName ?? "your subscription";
   const renewalDate = vars.renewalDate ?? "soon";
-  const manageUrl = vars.manageUrl ?? "https://coherencedaddy.com/intel/billing";
+  const manageUrl = vars.manageUrl ?? INTEL_PRICING_URL;
   const name = vars.recipientName ?? "there";
 
   const subject = `Your ${subName} renews on ${renewalDate}`;
@@ -602,7 +607,7 @@ export function buildAffiliateViolationWarning(vars: EmailVars): Built {
   const rule_ = vars.ruleCode ?? "policy_violation";
   const severity = vars.severity ?? "warning";
   const excerpt = vars.evidenceExcerpt ?? "(no excerpt available)";
-  const adminUrl = vars.adminAffiliatesUrl ?? "https://dashboard.coherencedaddy.com/affiliates/compliance";
+  const adminUrl = vars.adminAffiliatesUrl ?? "https://teamdashboard.coherencedaddy.com/affiliates/compliance";
 
   const subject = `[${severity.toUpperCase()}] Affiliate violation detected — ${affiliate}`;
 

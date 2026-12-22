@@ -131,7 +131,6 @@ async function sendWelcomeEmail(email: string, rawKey: string, planName: string)
     recipientEmail: email,
     apiKey: rawKey,
     planName,
-    docsUrl: "https://api.coherencedaddy.com/docs",
   });
 }
 
