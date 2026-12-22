@@ -22,6 +22,7 @@ import {
   sendWatchtowerDigest,
   type WatchtowerWeeklyDigestData,
 } from "./watchtower-email-callback.js";
+import { safeErrorCode, sendProductAlert } from "./product-alerts.js";
 import { logger } from "../middleware/logger.js";
 
 const WEEKLY_SCHEDULE = "0 9 * * 1"; // Monday 09:00 UTC
@@ -82,6 +83,16 @@ export async function resolveWatchtowerRecipient(
   return subEmail || null;
 }
 
+/** A paying subscriber got no digest this week. */
+function alertNotDelivered(sub: { id: string; brandName: string }, why: string): void {
+  sendProductAlert(
+    "watchtower_run_failed",
+    sub.id,
+    `Watchtower weekly digest not delivered: ${sub.brandName}`,
+    `${why}\n\nSubscription: ${sub.id}\nBrand: ${sub.brandName}`,
+  );
+}
+
 /**
  * Exported for tests — does the same work the cron handler does, returns
  * a summary. Tests inject a `db` against an embedded Postgres.
@@ -129,10 +140,14 @@ export async function runWeeklyWatchtowerJobs(
             },
             "watchtower: digest skipped — no account/email resolvable for subscription (refusing to fall back to shared ops env to prevent cross-customer leak)",
           );
+          alertNotDelivered(sub, "The subscription has no account or email address, so there is nobody to send to.");
           continue;
         }
 
-        await sendDigest(recipient, sub.brandName, result, sub.createdAt);
+        if (!(await sendDigest(recipient, sub.brandName, result))) {
+          alertNotDelivered(sub, "The run finished but the storefront did not accept the digest email (see server logs).");
+          continue;
+        }
         logger.info(
           {
             subscriptionId: sub.id,
@@ -147,6 +162,7 @@ export async function runWeeklyWatchtowerJobs(
           { err, subscriptionId: sub.id, brand: sub.brandName },
           "watchtower: subscription run failed",
         );
+        alertNotDelivered(sub, `The weekly run failed (${safeErrorCode(err)}; see server logs).`);
       }
     }
   });
@@ -163,7 +179,7 @@ export async function runWeeklyWatchtowerJobs(
 export function buildWeeklyDigestData(
   brand: string,
   result: Awaited<ReturnType<typeof runSubscription>>,
-  subscriptionCreatedAt: Date,
+  runAt: Date = new Date(),
 ): WatchtowerWeeklyDigestData {
   const summary = result.summary;
   const totalEngines = Object.keys(summary.byEngine).length;
@@ -175,7 +191,7 @@ export function buildWeeklyDigestData(
 
   return {
     brand,
-    weekStartISO: subscriptionCreatedAt.toISOString(),
+    weekStartISO: weekStartOf(runAt).toISOString(),
     totalMentions: result.mentionCount,
     totalPrompts: result.totalPrompts,
     totalEngines,
@@ -183,6 +199,8 @@ export function buildWeeklyDigestData(
     reportUrl,
     dashboardUrl: buildDashboardRunUrl(result.runId),
     manageSubscriptionUrl: buildManageSubscriptionUrl(),
+    // Present only when competitors were named at checkout (migration 0159).
+    ...(summary.competitors && summary.competitors.length > 0 ? { competitors: summary.competitors } : {}),
     // Present only for trackRank subscriptions (migration 0119); omitted
     // otherwise so the digest payload is unchanged for existing customers.
     ...(summary.rank && summary.rank.length > 0 ? { rank: summary.rank } : {}),
@@ -194,6 +212,13 @@ export function buildWeeklyDigestData(
       : {}),
     ...(engineFailures.length > 0 ? { engineFailures } : {}),
   };
+}
+
+/** Monday 00:00 UTC of the week `at` falls in: the week the digest reports. */
+function weekStartOf(at: Date): Date {
+  const start = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate()));
+  start.setUTCDate(start.getUTCDate() - ((start.getUTCDay() + 6) % 7));
+  return start;
 }
 
 /** Per engine with failed cells: counts + the most common error class. */
@@ -224,12 +249,11 @@ async function sendDigest(
   to: string,
   brand: string,
   result: Awaited<ReturnType<typeof runSubscription>>,
-  subscriptionCreatedAt: Date,
-): Promise<void> {
-  await sendWatchtowerDigest({
+): Promise<boolean> {
+  return sendWatchtowerDigest({
     kind: "watchtower_weekly_digest",
     to,
-    data: buildWeeklyDigestData(brand, result, subscriptionCreatedAt),
+    data: buildWeeklyDigestData(brand, result),
     messageId: `watchtower:${result.runId}`,
   });
 }
@@ -249,6 +273,12 @@ export function startWatchtowerCron(db: Db): void {
         );
       } catch (err) {
         logger.error({ err }, "watchtower: weekly cycle failed");
+        sendProductAlert(
+          "watchtower_run_failed",
+          "cycle",
+          "Watchtower weekly cycle failed",
+          `No digest is guaranteed to have gone out this week (${safeErrorCode(err)}; see server logs).`,
+        );
         throw err;
       }
     },

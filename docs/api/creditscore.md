@@ -57,11 +57,14 @@ Public. Storefront (`coherencedaddy-landing`) proxies this from `freetools.coher
 { "url": "https://checkout.stripe.com/...", "sessionId": "cs_..." }
 ```
 
-**Errors**
+**Errors** (since 2026-12-22 the body never carries internal error text)
+- `429` — more than 300 calls a minute from one address (`POST /checkout` and `POST /audit/store`, each counted on its own). Buyers reach these through the storefront rewrite and share addresses, so this only stops a runaway; there is no per-visitor limit yet
+- `400` — `url` not `http`/`https` or over 2048 characters; `email` (optional) not an address or over 254 characters
+- `413` — `POST /audit/store` only: `result` is over 1,000,000 characters of JSON
 - `400` — `tier` or `url` missing / invalid URL
 - `501` — plan has no Stripe price configured (shouldn't happen in prod)
 
-Redirect URLs resolve from env (`CREDITSCORE_SUCCESS_URL` / `CREDITSCORE_CANCEL_URL`) with a `freetools.coherencedaddy.com` fallback.
+Redirect URLs resolve from env (`CREDITSCORE_SUCCESS_URL` / `CREDITSCORE_CANCEL_URL`), else `https://creditscore.coherencedaddy.com/creditscore-home/success?session_id={CHECKOUT_SESSION_ID}` and `https://creditscore.coherencedaddy.com/` (every tier; until 2026-12-22 the fallback was a `freetools.coherencedaddy.com` address that ends in a 404). A set env var overrides the default, so a stale one must be changed or removed on the server.
 
 ---
 
@@ -71,16 +74,19 @@ Redirect URLs resolve from env (`CREDITSCORE_SUCCESS_URL` / `CREDITSCORE_CANCEL_
 
 Public, but signature-verified against `STRIPE_WEBHOOK_SECRET_CREDITSCORE`. Mounted **before** `express.json()` with raw body.
 
-Handles four event types:
+Handles five event types. The Stripe endpoint must also be subscribed to `checkout.session.async_payment_succeeded`, or a bank-payment buyer is never fulfilled:
 
 | Event | Action |
 |---|---|
-| `checkout.session.completed` | Flip pending sub → `active` (sub) / `fulfilled` (one-time). Kick off initial audit. Fire tier-appropriate welcome email. |
+| `checkout.session.completed` | Saves the address Stripe collected (`customer_details.email`, else `customer_email`) on the row unless it already has one (before 2026-12-22 it was never copied, so web buyers got no report). Only when `payment_status` is `paid` or `no_payment_required` (100% promo code): flip pending sub → `active` (sub) / `fulfilled` (one-time), kick off initial audit, fire tier-appropriate welcome email. An `unpaid` (bank payment) session stays pending. Only the delivery that moves the row out of `pending` fulfils, so a redelivered event sends nothing again. |
+| `checkout.session.async_payment_succeeded` | Same as above, once the money has arrived. |
 | `invoice.paid` | Update `current_period_start`/`end`, ensure `status=active` |
 | `customer.subscription.updated` | Map Stripe status → `active | past_due | canceled`, update period |
 | `customer.subscription.deleted` | `status=canceled`, `canceled_at=now()` |
 
-Returns `{ received: true, handled: true, type }` on success; `400` on invalid signature; `500` on handler error.
+Owner alerts (immediate email, `services/product-alerts.ts`): `creditscore_sale` once per activated checkout (tier, domain, buyer email, session id), and `creditscore_fulfilment_failed` when a paid checkout ends without the buyer being mailed (no matching row, no url, audit failed or degraded, no address, or the storefront did not confirm the email). Scheduled rescans (`creditscore:scan`) do not alert.
+
+Returns `{ received: true, handled: true, type }` on success; `400` on invalid signature; `500` `{ "error": "Webhook handler failed" }` on handler error (the detail is logged, not returned).
 
 ---
 
@@ -88,7 +94,9 @@ Returns `{ received: true, handled: true, type }` on success; `400` on invalid s
 
 ### `GET /api/creditscore/entitlement?domain=X&email=Y`
 
-Public. At least one of `domain` or `email` required. Resolves the highest-tier active standalone CreditScore subscription matching either filter.
+Server-to-server only (since 2026-12-22; it was public before, so anyone could ask about any address). Send `X-Creditscore-Timestamp: <unix seconds>` and `X-Creditscore-Signature: v1=<hex HMAC-SHA256(CREDITSCORE_CALLBACK_KEY, "entitlement:v1:<ts>:GET:<path-with-query>")>`, signing the path and query exactly as sent, e.g. `entitlement:v1:1766400000:GET:/api/creditscore/entitlement?email=a%40b.com`. A timestamp more than 5 minutes from the server clock is refused. Without a valid pair, or when the key is not configured, the answer is `401 { "error": "Unauthorized" }`. No browser page calls this route; the storefront's `vercel.json` rewrite for it now only reaches that 401.
+
+At least one of `domain` or `email` required. Resolves the highest-tier active standalone CreditScore subscription matching either filter.
 
 ```json
 // active customer
@@ -105,7 +113,7 @@ Bundle-granted CreditScore tiers are resolved via the bundle entitlement resolve
 
 ### `GET /api/creditscore/report/:id`
 
-Public (shareable). Returns the stored report row.
+Public (shareable). Returns only the fields below, and inside `resultJson` only `url`, `score`, `breakdown`, `competitors`, `recommendations`, `pagesScraped` and `scannedAt`. Never the email, subscription id, scraped page text (`rawData`) or a stored error (until 2026-12-22 it returned the whole row). `GET /reports` (board) is unchanged.
 
 ```json
 {

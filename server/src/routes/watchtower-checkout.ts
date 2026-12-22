@@ -42,6 +42,8 @@ const LOOKUP_KEY = "watchtower_monthly";
 // the webhook would create the subscription with zero prompts, so a longer
 // list is refused here instead of cut.
 const PROMPTS_METADATA_MAX = 490;
+const COMPETITORS_MAX = 5;
+const COMPETITOR_NAME_MAX = 80;
 
 interface PriceListResponse {
   data: Array<{
@@ -99,6 +101,8 @@ interface CheckoutBody {
   // judge (migration 0123). Optional + backwards-compatible — absent bodies
   // produce a byte-identical metadata object (no ground_truth key).
   groundTruth?: unknown;
+  // Names to count beside the brand in the weekly digest (migration 0159).
+  competitors?: unknown;
 }
 
 function asString(v: unknown): string {
@@ -117,19 +121,56 @@ function asPrompts(v: unknown): string[] | null {
   return cleaned;
 }
 
+// Trimmed names without repeats (case ignored); [] when none, null when invalid.
+function asCompetitors(v: unknown): string[] | null {
+  if (v === undefined || v === null) return [];
+  if (!Array.isArray(v)) return null;
+  const names = new Map<string, string>();
+  for (const item of v) {
+    if (typeof item !== "string") return null;
+    const name = item.trim();
+    if (!name) continue;
+    if (name.length > COMPETITOR_NAME_MAX) return null;
+    if (!names.has(name.toLowerCase())) names.set(name.toLowerCase(), name);
+  }
+  return names.size > COMPETITORS_MAX ? null : [...names.values()];
+}
+
+// The caller's returnUrl becomes Stripe's success address, so only our own https
+// hosts are honoured. The parsed address is returned: Stripe gets exactly what
+// was checked, not the caller's spelling of it.
+function ownReturnUrl(raw: string): string {
+  try {
+    const u = new URL(raw);
+    const host = u.hostname;
+    const ours = host === "coherencedaddy.com" || host.endsWith(".coherencedaddy.com");
+    return u.protocol === "https:" && ours ? u.href : "";
+  } catch {
+    return "";
+  }
+}
+
 export function watchtowerCheckoutRoutes(db: Db): Router {
   const router = Router();
   // db is reserved for future per-checkout side effects (e.g. dedup lookups).
   void db;
 
   router.post("/checkout", async (req: Request, res: Response) => {
+    // The same switch starts the weekly job (app.ts): with it off, a buyer
+    // would pay every month and never get a digest.
+    if (process.env.WATCHTOWER_ENABLED !== "true") {
+      res.status(503).json({ error: "Watchtower sign-up is not open right now. You have not been charged." });
+      return;
+    }
+
     const body = (req.body ?? {}) as CheckoutBody;
     const brandName = asString(body.brandName);
     const domain = asString(body.domain);
     const email = asString(body.email).toLowerCase();
-    const returnUrl = asString(body.returnUrl);
+    const returnUrl = ownReturnUrl(asString(body.returnUrl));
     const groundTruth = asString(body.groundTruth);
     const prompts = asPrompts(body.prompts);
+    const competitors = asCompetitors(body.competitors);
 
     // Validation
     if (!brandName) {
@@ -168,6 +209,15 @@ export function watchtowerCheckoutRoutes(db: Db): Router {
       return;
     }
 
+    const competitorsJson = competitors?.length ? JSON.stringify(competitors) : "";
+    // Same 500-character metadata cap as prompts.
+    if (competitors === null || competitorsJson.length > PROMPTS_METADATA_MAX) {
+      res.status(400).json({
+        error: `competitors must be at most ${COMPETITORS_MAX} short names (${COMPETITOR_NAME_MAX} characters each)`,
+      });
+      return;
+    }
+
     if (!stripeConfigured()) {
       res.status(503).json({ error: "STRIPE_SECRET_KEY not configured" });
       return;
@@ -179,7 +229,7 @@ export function watchtowerCheckoutRoutes(db: Db): Router {
     // contextual upsell shelf surfaces companion products. Cancel → back
     // to the storefront signup page so a bounced checkout doesn't dump
     // the visitor into a logged-out portal. Caller can override either
-    // via the body's returnUrl (legacy) or the env vars; we keep the
+    // via the body's returnUrl (legacy; coherencedaddy.com https only) or the env vars; we keep the
     // legacy single-URL knob for backwards compat (used as a unified base
     // when explicitly set).
     const successBase =
@@ -223,6 +273,7 @@ export function watchtowerCheckoutRoutes(db: Db): Router {
           // judge tolerates a clipped reference. Only included when supplied
           // so subscriptions without ground truth keep an unchanged payload.
           ...(groundTruth ? { ground_truth: groundTruth.slice(0, 490) } : {}),
+          ...(competitorsJson ? { competitors: competitorsJson } : {}),
         },
       });
 
@@ -235,7 +286,8 @@ export function watchtowerCheckoutRoutes(db: Db): Router {
         { err, brandName, domain, promptCount: prompts.length },
         "watchtower-checkout: create session failed",
       );
-      res.status(500).json({ error: (err as Error).message });
+      // The signup form prints `error` to the buyer; the detail is in the log.
+      res.status(500).json({ error: "Could not start checkout. Please try again." });
     }
   });
 

@@ -1,4 +1,4 @@
-import { and, desc, eq, or } from "drizzle-orm";
+import { and, desc, eq, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   creditscorePlans,
@@ -10,6 +10,7 @@ import { logger } from "../middleware/logger.js";
 import { runAudit, type AuditResult } from "../routes/audit.js";
 import { sendCreditscoreEmail } from "./creditscore-email-callback.js";
 import { linkStripeCustomerToAccount } from "./customer-account-linker.js";
+import { safeErrorCode, sendProductAlert } from "./product-alerts.js";
 import {
   invoiceSubscriptionId,
   invoiceSubscriptionPeriod,
@@ -142,11 +143,11 @@ export function creditscoreService(db: Db) {
     const successUrl =
       args.successUrl ||
       process.env.CREDITSCORE_SUCCESS_URL ||
-      "https://freetools.coherencedaddy.com/creditscore-home?checkout=success&session_id={CHECKOUT_SESSION_ID}";
+      "https://creditscore.coherencedaddy.com/creditscore-home/success?session_id={CHECKOUT_SESSION_ID}";
     const cancelUrl =
       args.cancelUrl ||
       process.env.CREDITSCORE_CANCEL_URL ||
-      "https://freetools.coherencedaddy.com/creditscore-home?checkout=canceled";
+      "https://creditscore.coherencedaddy.com/";
 
     const mode = plan.billingInterval === "one_time" ? "payment" : "subscription";
 
@@ -176,7 +177,7 @@ export function creditscoreService(db: Db) {
 
     await db.insert(creditscoreSubscriptions).values({
       companyId: args.companyId ?? null,
-      email: args.email ?? null,
+      email: args.email || null,
       domain,
       planId: plan.id,
       tier: plan.tier,
@@ -389,73 +390,161 @@ export function creditscoreService(db: Db) {
     customer?: string;
     subscription?: string;
     payment_intent?: string;
+    payment_status?: string;
+    customer_email?: string | null;
+    customer_details?: { email?: string | null } | null;
     metadata?: Record<string, string>;
   }) {
     const meta = session.metadata ?? {};
     const oneTime = meta.billing_interval === "one_time";
-    await db
+    const stillPending = and(
+      eq(creditscoreSubscriptions.stripeCheckoutSessionId, session.id),
+      eq(creditscoreSubscriptions.status, "pending"),
+    );
+    // The storefront's buy button sends no address, so the one Stripe collected
+    // is often the only one there is. Every report send needs it on the row.
+    const buyerEmail = (session.customer_details?.email || session.customer_email || "")
+      .trim()
+      .toLowerCase();
+    const keepEmail = buyerEmail
+      ? { email: sql`coalesce(nullif(${creditscoreSubscriptions.email}, ''), ${buyerEmail})` }
+      : {};
+
+    // A bank payment completes checkout before the money arrives: stay pending
+    // and let checkout.session.async_payment_succeeded fulfil it.
+    // "no_payment_required" is a 100% promo code.
+    if (session.payment_status !== "paid" && session.payment_status !== "no_payment_required") {
+      logger.info(
+        { sessionId: session.id, paymentStatus: session.payment_status },
+        "creditscore: checkout not paid yet — not fulfilling",
+      );
+      await db
+        .update(creditscoreSubscriptions)
+        .set({ ...keepEmail, updatedAt: new Date() })
+        .where(stillPending);
+      return;
+    }
+
+    // Only the delivery that moves the row out of pending fulfils, so a
+    // redelivered event does not regenerate and resend the report.
+    const [sub] = await db
       .update(creditscoreSubscriptions)
       .set({
+        ...keepEmail,
         stripeCustomerId: session.customer ?? null,
         stripeSubscriptionId: session.subscription ?? null,
         stripePaymentIntentId: session.payment_intent ?? null,
         status: oneTime ? "fulfilled" : "active",
         updatedAt: new Date(),
       })
-      .where(
-        and(
-          eq(creditscoreSubscriptions.stripeCheckoutSessionId, session.id),
-          eq(creditscoreSubscriptions.status, "pending"),
-        ),
-      );
+      .where(stillPending)
+      .returning();
 
-    // Kick off the initial audit for the purchased domain and send the
-    // tier-appropriate welcome email. Fire-and-forget — errors are logged
-    // but do not fail the webhook.
-    const row = await db
-      .select()
-      .from(creditscoreSubscriptions)
-      .where(eq(creditscoreSubscriptions.stripeCheckoutSessionId, session.id))
-      .limit(1);
-    const sub = row[0];
-    if (sub && meta.url) {
-      void generateReport(meta.url, {
+    if (!sub) {
+      const existing = await db
+        .select({ id: creditscoreSubscriptions.id })
+        .from(creditscoreSubscriptions)
+        .where(eq(creditscoreSubscriptions.stripeCheckoutSessionId, session.id))
+        .limit(1);
+      // A row that already left "pending" is a redelivery. No row at all means
+      // someone paid and there is nothing to deliver to.
+      if (!existing[0]) {
+        alertFulfilmentFailed(
+          { tier: meta.tier, domain: meta.domain, email: buyerEmail, sessionId: session.id },
+          "payment received but no subscription row matches this checkout session",
+        );
+      }
+      return;
+    }
+
+    const sale = { tier: sub.tier, domain: sub.domain, email: sub.email, sessionId: session.id };
+    sendProductAlert(
+      "creditscore_sale",
+      session.id,
+      `Site Score sale: ${sub.tier} for ${sub.domain}`,
+      saleLines(sale),
+    );
+
+    if (!meta.url) {
+      alertFulfilmentFailed(sale, "the checkout session carries no site url; no report was made");
+      return;
+    }
+    // Fire-and-forget: the webhook answers Stripe without waiting for the audit.
+    void deliverFirstReport(sub, meta.url, sale);
+  }
+
+  interface Sale {
+    tier?: string | null;
+    domain?: string | null;
+    email?: string | null;
+    sessionId: string;
+  }
+
+  function saleLines(sale: Sale): string {
+    return [
+      `Tier: ${sale.tier ?? "unknown"}`,
+      `Domain: ${sale.domain ?? "unknown"}`,
+      `Buyer email: ${sale.email || "none"}`,
+      `Stripe checkout session: ${sale.sessionId}`,
+    ].join("\n");
+  }
+
+  function alertFulfilmentFailed(sale: Sale, why: string): void {
+    sendProductAlert(
+      "creditscore_fulfilment_failed",
+      sale.sessionId,
+      `Site Score paid but not delivered: ${sale.domain ?? sale.sessionId}`,
+      `${why}\n\n${saleLines(sale)}`,
+    );
+  }
+
+  // The initial audit for the purchased domain and the tier-appropriate welcome
+  // email. Every way this can end without the buyer getting mail alerts the owner.
+  async function deliverFirstReport(
+    sub: typeof creditscoreSubscriptions.$inferSelect,
+    url: string,
+    sale: Sale,
+  ): Promise<void> {
+    try {
+      const { result } = await generateReport(url, {
         subscriptionId: sub.id,
         email: sub.email ?? undefined,
-      })
-        .then(({ result }) => {
-          if (!sub.email || !result) return;
-          if (isDegradedAuditResult(result)) {
-            logger.warn(
-              { subId: sub.id },
-              "creditscore: skipping welcome email — initial report was degraded; will retry on next scheduled scan",
-            );
-            return;
-          }
-          const kind =
-            sub.tier === "report"
-              ? "one_time_report"
-              : sub.tier === "pro"
-                ? "welcome_pro"
-                : sub.tier === "growth"
-                  ? "welcome_growth"
-                  : "welcome_starter";
-          void sendCreditscoreEmail({
-            kind,
-            to: sub.email,
-            data: {
-              url: result.url,
-              score: result.score,
-              breakdown: result.breakdown,
-              competitors: result.competitors,
-              recommendations: result.recommendations,
-              scanFrequency: sub.tier === "pro" ? "weekly" : "monthly",
-            },
-          });
-        })
-        .catch((err) => {
-          logger.error({ err, subId: sub.id }, "creditscore: initial audit after checkout failed");
-        });
+      });
+      if (!result) return alertFulfilmentFailed(sale, "the audit returned no result");
+      if (isDegradedAuditResult(result)) {
+        logger.warn({ subId: sub.id }, "creditscore: skipping welcome email — initial report was degraded");
+        return alertFulfilmentFailed(
+          sale,
+          "the first report came out degraded (the crawler got little or no content), so no email was sent. A one-time report is never retried.",
+        );
+      }
+      if (!sub.email) return alertFulfilmentFailed(sale, "no buyer email on the session, so the report was not sent");
+      const kind =
+        sub.tier === "report"
+          ? "one_time_report"
+          : sub.tier === "pro"
+            ? "welcome_pro"
+            : sub.tier === "growth"
+              ? "welcome_growth"
+              : "welcome_starter";
+      const messageId = await sendCreditscoreEmail({
+        kind,
+        to: sub.email,
+        data: {
+          url: result.url,
+          score: result.score,
+          breakdown: result.breakdown,
+          competitors: result.competitors,
+          recommendations: result.recommendations,
+          scanFrequency: sub.tier === "pro" ? "weekly" : "monthly",
+        },
+      });
+      if (!messageId) {
+        alertFulfilmentFailed(sale, "the report email was not confirmed as sent by the storefront (see server logs)");
+      }
+    } catch (err) {
+      logger.error({ err, subId: sub.id }, "creditscore: initial audit after checkout failed");
+      alertFulfilmentFailed(sale, `the report could not be made (${safeErrorCode(err)}; see server logs)`);
     }
   }
 
@@ -473,7 +562,10 @@ export function creditscoreService(db: Db) {
       data: { object: Record<string, unknown> };
     };
 
-    if (event.type === "checkout.session.completed") {
+    if (
+      event.type === "checkout.session.completed" ||
+      event.type === "checkout.session.async_payment_succeeded"
+    ) {
       const session = event.data.object as {
         id: string;
         customer?: string;
@@ -481,6 +573,7 @@ export function creditscoreService(db: Db) {
         customer_details?: { email?: string | null } | null;
         subscription?: string;
         payment_intent?: string;
+        payment_status?: string;
         metadata?: Record<string, string>;
       };
       if (session.metadata?.product === "creditscore") {

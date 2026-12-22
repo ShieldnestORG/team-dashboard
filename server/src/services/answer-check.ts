@@ -20,7 +20,6 @@
 import { eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { answerCheckRuns } from "@paperclipai/db";
-import { logger } from "../middleware/logger.js";
 import {
   runPromptOneShot,
   type OneShotResult,
@@ -110,6 +109,10 @@ export interface AttachEmailInput {
   upgradeUrl: string;
 }
 
+// Runs whose report is being sent right now (one server process in production):
+// emailedAt is only written afterwards, so it cannot stop a second send itself.
+const sending = new Set<string>();
+
 export async function attachEmailToRun(
   db: Db,
   input: AttachEmailInput,
@@ -127,9 +130,26 @@ export async function attachEmailToRun(
     return { ok: true, reason: "already_sent" };
   }
 
+  if (sending.has(input.runId)) {
+    return { ok: true, reason: "in_progress" };
+  }
+  sending.add(input.runId);
+  try {
+    return await sendReport(db, row, input);
+  } finally {
+    sending.delete(input.runId);
+  }
+}
+
+async function sendReport(
+  db: Db,
+  row: typeof answerCheckRuns.$inferSelect,
+  input: AttachEmailInput,
+): Promise<{ ok: boolean; reason?: string }> {
+  // Keep the address (it is the lead) whether or not the send works.
   await db
     .update(answerCheckRuns)
-    .set({ email: input.email, emailedAt: new Date() })
+    .set({ email: input.email })
     .where(eq(answerCheckRuns.id, input.runId));
 
   const perEngineRaw = Array.isArray(row.perEngine)
@@ -152,19 +172,18 @@ export async function attachEmailToRun(
     upgradeUrl: input.upgradeUrl,
   };
 
-  try {
-    await sendAnswerCheckReport({
-      kind: "answer_check_report",
-      to: input.email,
-      data,
-      messageId: input.runId,
-    });
-  } catch (err) {
-    logger.error(
-      { err, runId: input.runId },
-      "answer-check: email callback threw",
-    );
-  }
+  const sent = await sendAnswerCheckReport({
+    kind: "answer_check_report",
+    to: input.email,
+    data,
+    messageId: input.runId,
+  });
+  // emailedAt blocks any later send, so it is written only for a real one.
+  if (!sent) return { ok: false, reason: "send_failed" };
+  await db
+    .update(answerCheckRuns)
+    .set({ emailedAt: new Date() })
+    .where(eq(answerCheckRuns.id, input.runId));
 
   return { ok: true };
 }

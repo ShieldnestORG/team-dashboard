@@ -42,6 +42,7 @@ import type { Db } from "@paperclipai/db";
 import { watchtowerSubscriptions, watchtowerPromptVersions } from "@paperclipai/db";
 import { linkStripeCustomerToAccount } from "./customer-account-linker.js";
 import { logActivity } from "./activity-log.js";
+import { buildWelcomeUrls, sendWatchtowerWelcome } from "./watchtower-email-callback.js";
 import { logger } from "../middleware/logger.js";
 
 // HARD upper bound enforced at insert time to prevent a malformed metadata
@@ -95,6 +96,14 @@ export interface WatchtowerCheckoutSession {
 export interface WatchtowerStripeSubscription {
   id: string;
   status: string;
+}
+
+// The first Monday 09:00 UTC after `now`: when watchtower-cron.ts next runs.
+function firstDigestAt(now: Date): Date {
+  const at = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 9));
+  at.setUTCDate(at.getUTCDate() + ((8 - at.getUTCDay()) % 7));
+  if (at <= now) at.setUTCDate(at.getUTCDate() + 7);
+  return at;
 }
 
 // ---------------------------------------------------------------------------
@@ -166,6 +175,16 @@ export async function handleWatchtowerCheckout(
     );
   }
 
+  // Validated at checkout; absent when the buyer named no competitors.
+  let competitors: string[] = [];
+  try {
+    const parsed = metadata.competitors ? JSON.parse(metadata.competitors) : [];
+    if (Array.isArray(parsed)) competitors = parsed.filter((c): c is string => typeof c === "string" && c !== "");
+  } catch (err) {
+    logger.warn({ err, sessionId: session.id }, "watchtower-stripe-handler: failed to parse competitors metadata");
+  }
+  const withCompetitors = competitors.length > 0 ? { competitors } : {};
+
   // Resolve account_id BEFORE the upsert so the subscription row points at
   // the customer_accounts row from creation. This is what watchtower-cron's
   // resolveWatchtowerRecipient() joins on to find the digest recipient — if
@@ -202,6 +221,7 @@ export async function handleWatchtowerCheckout(
         domain,
         prompts,
         groundTruth,
+        ...withCompetitors,
         stripeCustomerId,
         email,
         accountId,
@@ -217,6 +237,7 @@ export async function handleWatchtowerCheckout(
         domain,
         prompts,
         groundTruth,
+        ...withCompetitors,
         status: "active",
         frequency: "weekly",
         plan: "watchtower_monthly",
@@ -260,6 +281,24 @@ export async function handleWatchtowerCheckout(
     },
     "watchtower-stripe-handler: checkout processed",
   );
+
+  // Nothing else reaches a buyer before the first Monday. Once per
+  // subscription (not on a replay), and not awaited: Stripe must get its answer.
+  if (result.created && email) {
+    void sendWatchtowerWelcome({
+      kind: "watchtower_welcome",
+      to: email,
+      data: {
+        brand: brandName,
+        domain,
+        promptCount: prompts.length,
+        competitors,
+        firstDigestISO: firstDigestAt(new Date()).toISOString(),
+        ...buildWelcomeUrls(),
+      },
+      messageId: `watchtower-welcome:${result.subscriptionId}`,
+    });
+  }
 
   await logWatchtowerActivity(
     db,

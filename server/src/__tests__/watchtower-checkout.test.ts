@@ -67,6 +67,8 @@ function checkoutArgs() {
 describe("POST /api/watchtower/checkout prompt size", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // The route sells nothing unless the weekly job is on (2026-12-22).
+    process.env.WATCHTOWER_ENABLED = "true";
     delete process.env.WATCHTOWER_SUCCESS_URL;
     delete process.env.WATCHTOWER_RETURN_URL;
     delete process.env.WATCHTOWER_CANCEL_URL;

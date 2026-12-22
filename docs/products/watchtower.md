@@ -16,6 +16,7 @@ Stripe price ID lives in `docs/deploy/stripe-products.md`. Frequency `daily` is 
 - Every Monday 09:00 UTC the cron `watchtower:weekly-runs` selects every `status='active'` AND `frequency='weekly'` subscription and runs each prompt against each enabled engine.
 - One row per `(prompt, engine)` lands in `watchtower_results` with: `mentioned`, `sentiment`, `excerpt`, `raw_response` (capped 8 KB), `latency_ms`.
 - One `watchtower_runs` row aggregates the cycle and stores a JSONB summary used by the email digest (per-engine mention counts + top-3 excerpts). Since 2026-12-13 `byEngine[engine]` also has `failed` (cells the engine did not answer) and `engineErrors` lists each failed cell with its error class (e.g. `HTTP 429 RESOURCE_EXHAUSTED after 3 attempts`); a failed cell keeps `raw_response = ''` and `sentiment = 'unknown'` and is **not** a "not mentioned" result. The digest payload carries `engineFailures` (per engine: failed of queried + the most common reason) when any engine failed. After a per-day quota 429 the rest of that run's Gemini cells are not sent and are stored as failures ("daily quota used up earlier in this run (not sent)"; `EngineQuery.run`, one state per engine per run). Customers: `GET /runs/:id` gives each result `answered` (false = did not answer) and the CSV export has a `status` column (`answered` / `did not answer`, with `mentioned` and `sentiment` empty for a failed cell); the portal and the storefront email still show a failed cell as "not mentioned" until their repos change.
+- The digest's `weekStartISO` ("Week of …") is Monday 00:00 UTC of the week the run happens in (until 2026-12-22 it was the signup date, every week).
 - A digest email is sent to the recipient resolved from `watchtower_subscriptions.account_id` → `customer_accounts.email`. If no account is linked, the digest is **skipped with a warning** rather than falling back to a shared ops env address — preventing cross-customer leaks. Per-row send/skip outcomes are logged with the (masked) recipient and surface in the cron summary as `skippedNoRecipient`.
 
 ## v1 detection — DO NOT use these signals for marketing claims
@@ -44,7 +45,18 @@ Two design decisions deliberately trade fidelity for shipping speed; both are fl
 
 - **Default 25** prompts/subscription. Most operators don't have more than ~10 distinct buyer-intent queries; 25 is the SaaS-norm sweet spot.
 - **Hard ceiling 50.** Enforced in `services/watchtower-monitor.ts` (`HARD_PROMPT_CEILING`). Per `CLAUDE.md` cost protection — a runaway prompt list at 50 × 5 engines = 250 LLM calls per subscription per run; at the math below that's still under $0.05/run, but we want the budget brake to be deliberate.
-- **Checkout size limit (2026-12-13).** The paid checkout carries the prompts to the webhook as JSON in one Stripe metadata value (Stripe caps a value at 500 characters). `POST /api/watchtower/checkout` refuses with a 400 when that JSON is longer than 490 characters (`PROMPTS_METADATA_MAX`, roughly 8 short prompts); the signup form shows the message. Until then the route cut the JSON at 490 characters, the cut JSON failed to parse, and the webhook created the subscription with zero prompts and no error. More prompts can be added after subscribing (`PATCH /api/watchtower/subscriptions/:id/prompts`). Competitors typed on the paid form are still not read by the checkout route.
+- **Checkout size limit (2026-12-13).** The paid checkout carries the prompts to the webhook as JSON in one Stripe metadata value (Stripe caps a value at 500 characters). `POST /api/watchtower/checkout` refuses with a 400 when that JSON is longer than 490 characters (`PROMPTS_METADATA_MAX`, roughly 8 short prompts); the signup form shows the message. Until then the route cut the JSON at 490 characters, the cut JSON failed to parse, and the webhook created the subscription with zero prompts and no error. More prompts can be added after subscribing (`PATCH /api/watchtower/subscriptions/:id/prompts`). *(Until 2026-12-22 competitors typed on the paid form were not read by the checkout route.)*
+- **Competitors (2026-12-22, migration 0159).** Checkout takes `competitors`: at most 5 names of 80 characters, trimmed, repeats dropped (`400` otherwise), stored on `watchtower_subscriptions.competitors`. Each run counts the answers that contain each name (the same substring rule as the brand, but with no domain match) and the digest carries `competitors: [{ name, mentions }]`; the key is absent when none were named. Not included: competitor sentiment or excerpts, the portal run viewer, editing the list after checkout, and subscriptions bought before this change.
+
+## Checkout rules (`POST /api/watchtower/checkout`)
+
+- With `WATCHTOWER_ENABLED` not `"true"` (the switch that starts the weekly job) the route answers `503 { "error": "Watchtower sign-up is not open right now. You have not been charged." }` and creates no Stripe session (2026-12-22; before, it sold the plan anyway).
+- The owner gets an immediate `watchtower_run_failed` alert when a subscriber's weekly run fails, the digest is not accepted by the storefront, or there is no address to send to; and one when the whole cycle throws.
+- `returnUrl` (optional, legacy) is honoured only when it is an `https` address on `coherencedaddy.com` or a subdomain of it; anything else is ignored and the default addresses are used (2026-12-22).
+
+## Welcome email
+
+When the Stripe webhook first creates a subscription (not on a replayed event), the backend posts `kind: "watchtower_welcome"` to the storefront email callback with `messageId: "watchtower-welcome:<subscriptionId>"` and `data: { brand, domain, promptCount, competitors, firstDigestISO, dashboardUrl, manageSubscriptionUrl }` (2026-12-22). The template belongs to the storefront; until it handles this kind it answers 400 and the send is only logged.
 
 ## Cost per run (default 25 prompts × 5 engines = 125 calls)
 
@@ -110,7 +122,7 @@ same row.
 | Route | Purpose | Rate limit |
 |---|---|---|
 | `POST /run` | Run one prompt across all enabled engines, persist a row, return per-engine results | 5 per IP per 24h (in-memory bucket, identical pattern to `/api/public/audit`) |
-| `POST /email` | Attach an email to an existing run + dispatch the HTML report via the storefront Resend template `answer_check_report` | global only |
+| `POST /email` | Attach an email to an existing run + dispatch the HTML report via the storefront Resend template `answer_check_report`. `emailed_at` is set only after the storefront accepts it; otherwise `502 { "error": "We could not send the email just now. Please try again." }` and the same run can be retried (2026-12-22; before, a failed send answered `ok` and could never be retried) | global only |
 | `POST /click` | Stamp `upsell_clicked_at` on the run row when the visitor clicks the $49 Watchtower CTA | global only |
 
 Reuses the engine adapters and `detectMention()` directly via the new
@@ -119,8 +131,11 @@ free-tool call is ~$0.007–0.008 (one prompt × five engines), and the IP
 rate limit caps daily exposure per visitor at ~$0.01.
 
 The keyword-targeted public surface for the paid product lives at
-`coherencedaddy.com/watchtower-home` (signup form + Stripe checkout
-handoff + competitor comparison table). Both pages were sized against
+`coherencedaddy.com/watchtower` (signup form + Stripe checkout
+handoff + competitor comparison table). The upgrade link in the report email
+and on the 429 reply is `WATCHTOWER_CHECKOUT_PUBLIC_URL`, default
+`https://coherencedaddy.com/watchtower` (until 2026-12-22 the default was
+`/watchtower-home#pricing`, a 404; report emails already sent still carry it). Both pages were sized against
 the May 2026 SERP/competitor research (see commit message of the wedge
 PR for the source list).
 
@@ -141,11 +156,10 @@ PR for the source list).
 - Free-tool routes: `server/src/routes/answer-check.ts`
 - Stripe handlers: `server/src/services/watchtower-stripe-handler.ts`
 - Email callback: `server/src/services/watchtower-email-callback.ts`
-  (kinds: `watchtower_weekly_digest`, `answer_check_report`)
+  (kinds: `watchtower_weekly_digest`, `answer_check_report`, `watchtower_welcome`)
 - Storefront pages (separate repo `coherencedaddy-landing`):
   - `app/tools/answer-check/page.tsx` + `components/tools/AnswerCheckTool.tsx` — free single-prompt wedge tool (kept under /tools because it IS a free utility)
-  - `app/watchtower-home/page.tsx` + `components/tools/WatchtowerSignup.tsx` — paid product landing + signup form (canonical surface)
-  - `app/tools/watchtower/page.tsx` — 301 redirect to `/watchtower-home` (preserves any links shared during the brief 2026-05-09 launch window)
+  - `app/watchtower/page.tsx` + `components/tools/WatchtowerSignup.tsx` — paid product landing + signup form (canonical surface)
   - `app/api/email/watchtower/route.ts`, `lib/watchtower-email.ts`
 - Tests: `server/src/__tests__/watchtower-monitor.test.ts`,
   `watchtower-engines.test.ts`, `watchtower-stripe-handler.test.ts`

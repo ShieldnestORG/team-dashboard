@@ -95,7 +95,7 @@ Vercel = the public storefront's Vercel project env settings.
 | `STRIPE_WEBHOOK_SECRET_UNIVERSITY` | VPS | ⛔ **TO ADD** (capture `whsec_…` when the `/api/university/webhook` endpoint is registered **on the Starwise account**) | Coherent Ones University webhook signature verification. The University webhook endpoint is registered on the **Starwise** account (where University bills), so this signing secret comes from Starwise. Falls back to the global secret if unset, but the global is for the CD Intel API endpoint — set this once the dedicated Starwise webhook exists. |
 | `STRIPE_PRICE_*` (all bare price IDs) | VPS | ✅ all set | Direct price-ID resolution for non-Watchtower products. Must be hand-updated if a price is rotated. |
 | `WATCHTOWER_STRIPE_PRICE_ID` | VPS | ⛔ deliberately unset | Watchtower resolves by lookup_key first — this env var is only the fallback. Leaving unset keeps the lookup_key path canonical. |
-| `WATCHTOWER_ENABLED` | VPS | ⚠️ **`false` — must flip to `true` to launch** | Master gate on the Watchtower service + cron. When false, the cron skips and the checkout endpoint returns 503. |
+| `WATCHTOWER_ENABLED` | VPS | ✅ `true` (measured 2026-12-22; this row said `false` until then) | Master gate: the weekly cron starts and `POST /api/watchtower/checkout` sells only when it is `"true"`; otherwise checkout returns 503 (in code since 2026-12-22; this row claimed it before the code did). |
 | `WATCHTOWER_SUCCESS_URL` | VPS | (default in code) | Default success_url base for Stripe checkout. Falls back to `https://app.coherencedaddy.com/dashboard` (customer portal). |
 | `WATCHTOWER_CANCEL_URL` | VPS | (default in code) | Default cancel_url base. Falls back to `https://coherencedaddy.com/watchtower-home`. |
 | `WATCHTOWER_RETURN_URL` | VPS | (legacy) | Single-URL knob for both success + cancel — only used when SUCCESS_URL/CANCEL_URL are unset. Don't set this for new deployments. |
@@ -105,7 +105,7 @@ Vercel = the public storefront's Vercel project env settings.
 | `UNIVERSITY_CANCEL_URL` | VPS | (default in code) | Default cancel_url base for University checkout. Falls back to `https://coherencedaddy.com/university` (storefront signup). |
 | `WATCHTOWER_CALLBACK_KEY` | VPS + Vercel (storefront) | ✅ set on VPS | HMAC shared secret signing `/api/email/watchtower` envelopes (digest + answer-check report). **Must match on both ends or emails fail signature.** Verify the same value is in the Vercel storefront's env. |
 | `WATCHTOWER_EMAIL_CALLBACK_URL` | VPS | ✅ set | Storefront receiver for HMAC-signed email envelopes (default falls back to the freetools.* alias which 301-redirects to coherencedaddy.com). |
-| `WATCHTOWER_CHECKOUT_PUBLIC_URL` | VPS | (default in code) | URL embedded in 429 rate-limit responses for `/api/public/answer-check/run`. Falls back to `coherencedaddy.com/watchtower-home#pricing`. |
+| `WATCHTOWER_CHECKOUT_PUBLIC_URL` | VPS | (default in code) | URL embedded in 429 rate-limit responses for `/api/public/answer-check/run`. Falls back to `https://coherencedaddy.com/watchtower` (until 2026-12-22: `coherencedaddy.com/watchtower-home#pricing`, a 404). |
 
 ## Standard operations
 

@@ -1,5 +1,7 @@
+import { timingSafeEqual } from "node:crypto";
 import express, { Router } from "express";
 import type { Request, Response } from "express";
+import rateLimit from "express-rate-limit";
 import { and, count, desc, eq, gte, ilike, isNotNull, or, type SQL } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
@@ -12,6 +14,7 @@ import { creditscoreContentAgent } from "../services/creditscore-content-agent.j
 import { creditscoreSchemaAgent } from "../services/creditscore-schema-agent.js";
 import { creditscoreCompetitorAgent } from "../services/creditscore-competitor-agent.js";
 import { creditscoreSageStrategist } from "../services/creditscore-sage-strategist.js";
+import { signBody } from "../services/creditscore-email-callback.js";
 import { logAdminAccess } from "../middleware/log-admin-access.js";
 import { logger } from "../middleware/logger.js";
 
@@ -19,6 +22,66 @@ import { logger } from "../middleware/logger.js";
 // CreditScore routes — mounted at /api/creditscore.
 // Webhook router exported separately; mount BEFORE express.json() in app.ts.
 // ---------------------------------------------------------------------------
+
+// Unauthenticated writes: each makes a database row, and checkout a Stripe
+// session. These arrive through the storefront's rewrite, so many buyers share
+// one address: this ceiling only stops a runaway script. A real per-visitor
+// limit waits for the forwarded-client-IP design.
+const publicWriteLimit = () =>
+  rateLimit({
+    windowMs: 60_000,
+    max: 300,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: "Too many requests. Please try again in a minute." },
+  });
+
+// A real free-audit result is at most three pages of 60,000 characters.
+const MAX_AUDIT_RESULT_CHARS = 1_000_000;
+
+// What the public writes will store. Returns the message to refuse with, or null.
+function badInput(url: string, email: string | undefined): string | null {
+  const protocol = URL.canParse(url) ? new URL(url).protocol : "";
+  if (url.length > 2048 || (protocol !== "http:" && protocol !== "https:")) {
+    return "url must be a web address (http or https) of at most 2048 characters";
+  }
+  if (email && (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
+    return "email must be a valid address of at most 254 characters";
+  }
+  return null;
+}
+
+// Server-to-server proof for reads that answer about a person, with the key
+// already shared with the storefront. The signed text names its purpose, method,
+// path, query and time, so a captured header stops working after 5 minutes and
+// cannot be reused for anything else.
+const SIGNATURE_MAX_SKEW_SECONDS = 300;
+
+function hasEntitlementSignature(req: Request): boolean {
+  const secret = process.env.CREDITSCORE_CALLBACK_KEY?.trim();
+  if (!secret) return false;
+  const ts = String(req.headers["x-creditscore-timestamp"] ?? "");
+  if (!/^\d{1,12}$/.test(ts)) return false;
+  if (Math.abs(Math.floor(Date.now() / 1000) - Number(ts)) > SIGNATURE_MAX_SKEW_SECONDS) return false;
+  const given = Buffer.from(String(req.headers["x-creditscore-signature"] ?? ""));
+  const expected = Buffer.from(signBody(`entitlement:v1:${ts}:GET:${req.originalUrl}`, secret));
+  return given.length === expected.length && timingSafeEqual(given, expected);
+}
+
+// A report link is shareable, so the public view is an allow-list: never the
+// buyer's email, the subscription, Stripe ids or the scraped pages. Inside
+// resultJson the same, and no stored error text.
+const PUBLIC_REPORT_FIELDS = [
+  "id", "domain", "score", "previousScore", "status", "shareableSlug", "resultJson", "createdAt",
+] as const;
+const PUBLIC_RESULT_FIELDS = [
+  "url", "score", "breakdown", "competitors", "recommendations", "pagesScraped", "scannedAt",
+] as const;
+
+function pick(source: unknown, keys: readonly string[]): Record<string, unknown> {
+  const from = (source ?? {}) as Record<string, unknown>;
+  return Object.fromEntries(keys.filter((k) => from[k] !== undefined).map((k) => [k, from[k]]));
+}
 
 export function creditscoreRoutes(db: Db): Router {
   const router = Router();
@@ -28,7 +91,7 @@ export function creditscoreRoutes(db: Db): Router {
   const competitorAgent = creditscoreCompetitorAgent(db);
   const sageStrategist = creditscoreSageStrategist(db);
   // Audit middleware applied per-route on board-only endpoints. This router
-  // mixes public storefront proxies (/plans, /checkout, /entitlement,
+  // mixes public storefront proxies (/plans, /checkout,
   // /report/:id, /audit/store) with ~17 board-only admin endpoints; a
   // router-level mount would over-log the high-volume public surfaces.
   // Same pattern as intel-billing.ts.
@@ -56,11 +119,11 @@ export function creditscoreRoutes(db: Db): Router {
   });
 
   // POST /api/creditscore/checkout — public (storefront proxies here)
-  router.post("/checkout", async (req: Request, res: Response) => {
+  router.post("/checkout", publicWriteLimit(), async (req: Request, res: Response) => {
     const tier = typeof req.body?.tier === "string" ? req.body.tier : "";
     const url = typeof req.body?.url === "string" ? req.body.url : "";
     const email =
-      typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : undefined;
+      typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() || undefined : undefined;
     const auditResultId =
       typeof req.body?.audit_result_id === "string"
         ? req.body.audit_result_id
@@ -73,17 +136,21 @@ export function creditscoreRoutes(db: Db): Router {
       res.status(400).json({ error: "tier and url required" });
       return;
     }
+    const refusal = badInput(url, email);
+    if (refusal) {
+      res.status(400).json({ error: refusal });
+      return;
+    }
     try {
       const out = await svc.createCheckout({ tier, url, email, auditResultId, companyId });
       res.json(out);
     } catch (err) {
-      const msg = (err as Error).message;
-      if (msg.includes("not implemented")) {
-        res.status(501).json({ error: msg });
+      if ((err as Error).message.includes("not implemented")) {
+        res.status(501).json({ error: "Checkout is not available" });
         return;
       }
       logger.error({ err, tier }, "creditscore: checkout failed");
-      res.status(500).json({ error: msg });
+      res.status(500).json({ error: "Could not start checkout. Please try again." });
     }
   });
 
@@ -210,8 +277,13 @@ export function creditscoreRoutes(db: Db): Router {
     }
   });
 
-  // GET /api/creditscore/entitlement?domain=X&email=Y — public
+  // GET /api/creditscore/entitlement?domain=X&email=Y — signed callers only.
+  // It says whether an address or domain pays for a plan, so it is not public.
   router.get("/entitlement", async (req: Request, res: Response) => {
+    if (!hasEntitlementSignature(req)) {
+      res.status(401).json({ error: "Unauthorized" });
+      return;
+    }
     const domain = typeof req.query.domain === "string" ? req.query.domain : undefined;
     const email = typeof req.query.email === "string" ? req.query.email.toLowerCase() : undefined;
     if (!domain && !email) {
@@ -245,7 +317,12 @@ export function creditscoreRoutes(db: Db): Router {
         res.status(404).json({ error: "Report not found" });
         return;
       }
-      res.json({ report });
+      res.json({
+        report: {
+          ...pick(report, PUBLIC_REPORT_FIELDS),
+          resultJson: pick(report.resultJson, PUBLIC_RESULT_FIELDS),
+        },
+      });
     } catch (err) {
       logger.error({ err, id }, "creditscore: getReport failed");
       res.status(500).json({ error: "Failed to fetch report" });
@@ -666,13 +743,22 @@ export function creditscoreRoutes(db: Db): Router {
 
   // POST /api/creditscore/audit/store — public (storefront proxies free-audit
   // results here from the in-browser SSE stream so we can upsell against them)
-  router.post("/audit/store", async (req: Request, res: Response) => {
+  router.post("/audit/store", publicWriteLimit(), async (req: Request, res: Response) => {
     const url = typeof req.body?.url === "string" ? req.body.url : "";
     const email =
-      typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : undefined;
+      typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() || undefined : undefined;
     const result = req.body?.result;
     if (!url || !result || typeof result !== "object") {
       res.status(400).json({ error: "url and result required" });
+      return;
+    }
+    const refusal = badInput(url, email);
+    if (refusal) {
+      res.status(400).json({ error: refusal });
+      return;
+    }
+    if (JSON.stringify(result).length > MAX_AUDIT_RESULT_CHARS) {
+      res.status(413).json({ error: "result is too large" });
       return;
     }
     try {
@@ -680,7 +766,7 @@ export function creditscoreRoutes(db: Db): Router {
       res.json(out);
     } catch (err) {
       logger.error({ err }, "creditscore: audit/store failed");
-      res.status(500).json({ error: (err as Error).message });
+      res.status(500).json({ error: "Could not store the audit result" });
     }
   });
 
@@ -703,9 +789,9 @@ export function creditscoreWebhookRouter(db: Db): Router {
         logger.error({ err }, "creditscore: webhook failed");
         const msg = (err as Error).message;
         if (msg.includes("Invalid Stripe signature")) {
-          res.status(400).json({ error: msg });
+          res.status(400).json({ error: "Invalid Stripe signature" });
         } else {
-          res.status(500).json({ error: msg });
+          res.status(500).json({ error: "Webhook handler failed" });
         }
       }
     },

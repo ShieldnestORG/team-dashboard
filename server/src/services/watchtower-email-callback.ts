@@ -20,7 +20,8 @@ import { logger } from "../middleware/logger.js";
 
 export type WatchtowerEmailKind =
   | "watchtower_weekly_digest"
-  | "answer_check_report";
+  | "answer_check_report"
+  | "watchtower_welcome";
 
 export interface WatchtowerWeeklyDigestData {
   brand: string;
@@ -45,6 +46,11 @@ export interface WatchtowerWeeklyDigestData {
    * ("Manage subscription") to reduce churn-via-buried-cancel.
    */
   manageSubscriptionUrl: string;
+  /**
+   * How many answers named each competitor (migration 0159), comparable to
+   * `totalMentions`. Present only when the subscriber named competitors.
+   */
+  competitors?: Array<{ name: string; mentions: number }>;
   /**
    * Google-rank entries (migration 0119). Optional and backwards-compatible:
    * present only for trackRank subscriptions. The storefront digest template
@@ -145,6 +151,27 @@ export interface AnswerCheckReportData {
   upgradeUrl: string;
 }
 
+/** Sent once, when a paid subscription is first created. */
+export interface WatchtowerWelcomeData {
+  brand: string;
+  domain: string | null;
+  promptCount: number;
+  competitors: string[];
+  /** The first weekly run after the purchase (Monday 09:00 UTC). */
+  firstDigestISO: string;
+  /** Portal page; a new buyer signs in there with the address this went to. */
+  dashboardUrl: string;
+  manageSubscriptionUrl: string;
+}
+
+export function buildWelcomeUrls(): Pick<WatchtowerWelcomeData, "dashboardUrl" | "manageSubscriptionUrl"> {
+  const utm = "utm_source=watchtower-welcome&utm_medium=email&utm_campaign=welcome";
+  return {
+    dashboardUrl: `${portalBaseUrl()}/watchtower?${utm}`,
+    manageSubscriptionUrl: `${portalBaseUrl()}/billing?${utm}`,
+  };
+}
+
 export interface SendArgs<TData> {
   kind: WatchtowerEmailKind;
   to: string;
@@ -167,19 +194,27 @@ function callbackEndpoint(): string | null {
   return "https://freetools.coherencedaddy.com/api/email/watchtower";
 }
 
+// Both resolve true only when the storefront accepted the envelope; false means
+// the send was skipped or failed (already logged here). They never throw.
 export async function sendAnswerCheckReport(
   args: SendArgs<AnswerCheckReportData>,
-): Promise<void> {
+): Promise<boolean> {
   return postEnvelope(args);
 }
 
 export async function sendWatchtowerDigest(
   args: SendArgs<WatchtowerWeeklyDigestData>,
-): Promise<void> {
+): Promise<boolean> {
   return postEnvelope(args);
 }
 
-async function postEnvelope<T>(args: SendArgs<T>): Promise<void> {
+export async function sendWatchtowerWelcome(
+  args: SendArgs<WatchtowerWelcomeData>,
+): Promise<boolean> {
+  return postEnvelope(args);
+}
+
+async function postEnvelope<T>(args: SendArgs<T>): Promise<boolean> {
   const secret = process.env.WATCHTOWER_CALLBACK_KEY?.trim();
   const endpoint = callbackEndpoint();
 
@@ -188,7 +223,7 @@ async function postEnvelope<T>(args: SendArgs<T>): Promise<void> {
       { kind: args.kind, hasSecret: !!secret, hasEndpoint: !!endpoint },
       "watchtower-email: callback not configured, skipping send",
     );
-    return;
+    return false;
   }
 
   const body = JSON.stringify({
@@ -220,13 +255,15 @@ async function postEnvelope<T>(args: SendArgs<T>): Promise<void> {
         },
         "watchtower-email: callback returned non-2xx",
       );
-      return;
+      return false;
     }
     logger.info({ kind: args.kind, to: args.to }, "watchtower-email: delivered");
+    return true;
   } catch (err) {
     logger.error(
       { err, kind: args.kind, to: args.to },
       "watchtower-email: callback failed",
     );
+    return false;
   }
 }
