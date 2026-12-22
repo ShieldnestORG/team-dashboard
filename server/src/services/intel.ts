@@ -282,6 +282,30 @@ function githubHeaders(): HeadersInit {
 // Service
 // ---------------------------------------------------------------------------
 
+// The only company columns a public endpoint may return. /api/intel is open, so
+// a new intel_companies column stays private until it is added to BOTH lists.
+// The list endpoint answers in snake_case, the detail in camelCase.
+const PUBLIC_LIST_COLUMNS = sql`
+  c.id, c.slug, c.name, c.category, c.directory, c.description, c.website,
+  c.coingecko_id, c.github_org, c.subreddit, c.twitter_handle, c.rss_feeds, c.created_at
+`;
+
+const PUBLIC_DETAIL_COLUMNS = {
+  id: intelCompanies.id,
+  slug: intelCompanies.slug,
+  name: intelCompanies.name,
+  category: intelCompanies.category,
+  directory: intelCompanies.directory,
+  description: intelCompanies.description,
+  website: intelCompanies.website,
+  coingeckoId: intelCompanies.coingeckoId,
+  githubOrg: intelCompanies.githubOrg,
+  subreddit: intelCompanies.subreddit,
+  twitterHandle: intelCompanies.twitterHandle,
+  rssFeeds: intelCompanies.rssFeeds,
+  createdAt: intelCompanies.createdAt,
+};
+
 export function intelService(db: Db) {
   // Helper: run raw SQL via db.execute (Drizzle's raw SQL escape hatch)
   // For postgres-js driver, db.execute returns RowList which is array-like
@@ -301,7 +325,7 @@ export function intelService(db: Db) {
     // extra fields are additive; existing consumers ignore them.
     const rows = directory
       ? await rawQuery<Record<string, unknown>>(sql`
-          SELECT c.*,
+          SELECT ${PUBLIC_LIST_COLUMNS},
             (l.id IS NOT NULL) AS featured,
             l.tier AS listing_tier
           FROM intel_companies c
@@ -316,7 +340,7 @@ export function intelService(db: Db) {
           LIMIT ${qLimit} OFFSET ${qOffset}
         `)
       : await rawQuery<Record<string, unknown>>(sql`
-          SELECT c.*,
+          SELECT ${PUBLIC_LIST_COLUMNS},
             (l.id IS NOT NULL) AS featured,
             l.tier AS listing_tier
           FROM intel_companies c
@@ -340,7 +364,7 @@ export function intelService(db: Db) {
 
   async function getCompany(slug: string) {
     const companies = await db
-      .select()
+      .select(PUBLIC_DETAIL_COLUMNS)
       .from(intelCompanies)
       .where(eq(intelCompanies.slug, slug));
 
