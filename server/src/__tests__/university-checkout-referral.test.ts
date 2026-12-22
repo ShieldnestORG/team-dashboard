@@ -17,7 +17,8 @@
 //   - db — the Founding-100 price switch made the member count LOAD-BEARING
 //     (it picks the $50 vs $79 tier; unknown count → 503 refusal), so the stub
 //     models countUniversityMembers: select().from() → [{ n: 0 }]
-//     (0 members → founding window open → the founding price resolves).
+//     (0 members → founding window open → the founding price resolves), and the
+//     already-a-member lookup: select().from().where().limit() → [].
 // ---------------------------------------------------------------------------
 
 import express from "express";
@@ -62,7 +63,10 @@ function makeApp() {
   // makes the route refuse checkout with 503 — see university-checkout.ts.)
   const db = {
     select: () => ({
-      from: () => Promise.resolve([{ n: 0 }]),
+      from: () =>
+        Object.assign(Promise.resolve([{ n: 0 }]), {
+          where: () => ({ limit: async () => [] }),
+        }),
     }),
   } as unknown as Db;
   app.use("/api/university", universityCheckoutRoutes(db));

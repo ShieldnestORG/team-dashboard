@@ -3466,7 +3466,7 @@ export function portalRoutes(db: Db): Router {
       // with the shared key, and that column is never read for an account that
       // also has a Starwise customer. universityStripeKey() falls back to
       // STRIPE_SECRET_KEY, so a single-account (local/dev) setup is a no-op.
-      const isUniversity = await svc.isUniversityAccount(accountId);
+      const isUniversity = await svc.hasUniversityBillingRecord(accountId);
       const stripeCustomerId = isUniversity
         ? await svc.getUniversityStripeCustomerId(accountId)
         : account.stripeCustomerId;

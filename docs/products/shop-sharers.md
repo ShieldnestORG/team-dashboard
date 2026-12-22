@@ -53,6 +53,10 @@ Mounted at `/api/shop` in `server/src/app.ts` — [server/src/routes/shop-sharer
 | `POST /api/shop/sharers/:code/apply-affiliate`   | Flips status to `pending`. Idempotent.         |
 | `POST /api/shop/ref/hit`                         | Fire-and-forget beacon for `?ref=<code>` visits. |
 
+`POST /api/shop/sharers` finds an existing sharer by exact, case-insensitive
+email (`LOWER(email) = ?`), never by pattern: `%` and `_` in an address are
+ordinary characters.
+
 Public view shape:
 ```json
 {

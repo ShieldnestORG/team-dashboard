@@ -1,4 +1,4 @@
-import { and, desc, eq, ilike, sql } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { randomBytes, randomUUID, scryptSync, createHash } from "node:crypto";
 import QRCode from "qrcode";
 import type { Db } from "@paperclipai/db";
@@ -54,11 +54,13 @@ export function shopSharersService(db: Db) {
     return randomUUID().replace(/-/g, "").slice(0, 10);
   }
 
+  // Exact, case-insensitive match (served by the LOWER(email) unique index).
+  // Never LIKE/ILIKE here: the input is public and `%`/`_` are wildcards.
   async function getByEmail(email: string) {
     const rows = await db
       .select()
       .from(shopSharers)
-      .where(ilike(shopSharers.email, email))
+      .where(sql`LOWER(${shopSharers.email}) = ${email.trim().toLowerCase()}`)
       .limit(1);
     return rows[0] ?? null;
   }

@@ -34,6 +34,7 @@ import {
 import { invoiceSubscriptionId, type StripeInvoiceSubscriptionLike } from "../services/stripe-shapes.js";
 import {
   handleUniversityCheckout,
+  activatePendingUniversityMembership,
   handleUniversitySubscriptionUpdated,
   handleUniversitySubscriptionDeleted,
   handleVoiceAddonCheckout,
@@ -62,6 +63,8 @@ import {
   PLAN_MONTHLY,
   type UniversityPlanKey,
 } from "../services/university-founding.js";
+import { emailHasUniversityAccess } from "../services/university-access.js";
+import { customerPortalService } from "../services/customer-portal.js";
 import { logger } from "../middleware/logger.js";
 
 // Per-plan, per-tier Stripe price resolution. Each price resolves by its own
@@ -272,6 +275,31 @@ function asClickId(v: unknown): string | null {
   return s && CLICK_ID_RE.test(s) ? s : null;
 }
 
+// returnUrl becomes Stripe's success/cancel address on a public route, so only
+// https pages on our own domain are accepted; anything else yields "" and the
+// defaults apply. Returns the parsed form, i.e. exactly what was checked.
+function asOwnReturnUrl(v: unknown): string {
+  try {
+    const url = new URL(asString(v));
+    const ours =
+      url.hostname === "coherencedaddy.com"
+      || url.hostname.endsWith(".coherencedaddy.com");
+    return url.protocol === "https:" && ours ? url.href : "";
+  } catch {
+    return "";
+  }
+}
+
+const SIGN_IN_MAIL_COOLDOWN_MS = 15 * 60 * 1000;
+
+// What a client may learn about a failure: a database code or an error class,
+// never the message. The full error goes to the logger only.
+function errorKind(err: unknown): string {
+  const e = err as { cause?: { code?: unknown }; code?: unknown; name?: unknown };
+  const kind = String(e?.cause?.code ?? e?.code ?? e?.name ?? "");
+  return /^[A-Za-z0-9_]{1,40}$/.test(kind) ? kind : "Error";
+}
+
 export function universityCheckoutRoutes(db: Db): Router {
   const router = Router();
 
@@ -388,11 +416,29 @@ export function universityCheckoutRoutes(db: Db): Router {
     }
   });
 
+  // Mail an existing member their way in, at most once per window: this route is
+  // public and must not be usable to flood an inbox. Not awaited, so the answer
+  // does not wait on the mailer.
+  const signInMailedAt = new Map<string, number>();
+  function mailSignInLink(email: string): void {
+    const now = Date.now();
+    for (const [address, at] of signInMailedAt) {
+      if (now - at >= SIGN_IN_MAIL_COOLDOWN_MS) signInMailedAt.delete(address);
+    }
+    if (signInMailedAt.has(email)) return;
+    signInMailedAt.set(email, now);
+    void customerPortalService(db)
+      .createMagicLink(email)
+      .catch((err) => {
+        logger.error({ err, email }, "university-checkout: member sign-in mail failed");
+      });
+  }
+
   router.post("/checkout", async (req: Request, res: Response) => {
     const body = (req.body ?? {}) as CheckoutBody;
     const email = asString(body.email).toLowerCase();
     const displayName = asString(body.displayName);
-    const returnUrl = asString(body.returnUrl);
+    const returnUrl = asOwnReturnUrl(body.returnUrl);
     // Referral attribution code. Accept from the body; tolerate the query param
     // as a fallback (storefront forwards either). NOT validated/rejected here —
     // checkout stays dumb + fast; the webhook validates against the DB.
@@ -427,7 +473,7 @@ export function universityCheckoutRoutes(db: Db): Router {
     // directly on the product they paid for. Cancel → back to the storefront
     // signup page so a bounced checkout doesn't dump the visitor into a
     // logged-out portal. Caller can override either via the body's returnUrl
-    // (legacy unified base) or the env vars.
+    // (legacy unified base, coherencedaddy.com https only) or the env vars.
     const successBase =
       returnUrl
       || process.env.UNIVERSITY_SUCCESS_URL
@@ -516,6 +562,26 @@ export function universityCheckoutRoutes(db: Db): Router {
         return;
       }
 
+      // A second subscription on the same email would bill the member twice.
+      // The answer must not say whether an address is a member, so there is no
+      // error: no session, a neutral body, and the sign-in link goes to the
+      // address itself. Checked last, so every earlier answer (price_changed,
+      // 503) is the same for members and non-members.
+      try {
+        if (await emailHasUniversityAccess(db, email)) {
+          mailSignInLink(email);
+          res.json({ status: "check_email", message: "Check your email to continue." });
+          return;
+        }
+      } catch (err) {
+        logger.error(
+          { err, email },
+          "university-checkout: membership lookup failed — refusing checkout rather than risking a double charge",
+        );
+        res.status(503).json({ error: "membership lookup unavailable — try again shortly" });
+        return;
+      }
+
       const metadata: Record<string, string> = {
         product: "university",
         plan: planKey,
@@ -580,7 +646,10 @@ export function universityCheckoutRoutes(db: Db): Router {
         { err, email },
         "university-checkout: create session failed",
       );
-      res.status(500).json({ error: (err as Error).message });
+      res.status(500).json({
+        error: "Could not start checkout. Please try again.",
+        code: errorKind(err),
+      });
     }
   });
 
@@ -640,7 +709,11 @@ export function universityWebhookRouter(db: Db): Router {
           { err, eventId: event.id, eventType: event.type },
           "university-webhook: handler failed",
         );
-        res.status(500).json({ error: (err as Error).message });
+        res.status(500).json({
+          error: "webhook handler failed",
+          eventId: event.id,
+          code: errorKind(err),
+        });
       }
     },
   );
@@ -701,6 +774,7 @@ export async function dispatchUniversityEvent(
       customer_details?: { email?: string | null } | null;
       subscription?: string | null;
       client_reference_id?: string | null;
+      payment_status?: string | null;
     };
     // Paid Rex voice add-on checkout (Phase 2) — a distinct product on the same
     // Starwise account. Routed before the membership guard by metadata.product.
@@ -784,6 +858,8 @@ export async function dispatchUniversityEvent(
       );
       return;
     }
+    // A membership bought by bank debit waits as 'pending'; this is the money.
+    if (invoiceSubId) await activatePendingUniversityMembership(db, invoiceSubId);
     await handleReferralInvoicePaid(db, invoice);
     return;
   }

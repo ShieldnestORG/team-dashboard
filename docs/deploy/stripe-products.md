@@ -127,17 +127,34 @@ member entity is real, while login reuses the shared magic-link
   (falls back to global `STRIPE_WEBHOOK_SECRET` if unset)
 - **Webhook endpoint:** `POST /api/university/webhook`
 - **Checkout endpoint:** `POST /api/university/checkout`
-  Body: `{ email: string, displayName?: string, returnUrl?: string }`
+  Body: `{ email: string, displayName?: string, returnUrl?: string }`.
+  `returnUrl` is used only when it is an `https` URL on `coherencedaddy.com` or a
+  subdomain; any other value is ignored and the defaults above apply.
+  An email that already has an `active` or `past_due` membership creates no
+  Stripe session and gets `200`
+  `{ "status": "check_email", "message": "Check your email to continue." }`; a
+  portal sign-in link (`portal_magic_link`) is mailed to that address, at most
+  once per 15 minutes. A new buyer gets `200 { url, sessionId }`. The two bodies
+  differ, so a caller can still tell them apart.
 - **Webhook events handled:**
   - `checkout.session.completed` → chains `linkStripeCustomerToAccount`,
     upserts `university_subscriptions` (idempotent on `stripe_subscription_id`)
-    + upserts `university_members` (status active, joined_at set)
+    + upserts `university_members` (status active, joined_at set). When the
+    session says `payment_status: "unpaid"` (a delayed method such as a bank
+    debit) both rows are written `pending`: no access, no welcome or receipt.
+  - `invoice.paid` (or `invoice.payment_succeeded`) → activates a `pending`
+    membership and sends the emails held back at checkout; then the referral
+    engine. **The University webhook endpoint must subscribe `invoice.paid`,
+    otherwise a bank payer stays `pending` for ever.**
   - `customer.subscription.updated` → mirror `status` onto BOTH rows:
     `active|trialing → active`, `past_due|unpaid → past_due`,
     `canceled|incomplete_expired → cancelled`. University has **no paused
-    member state**, so Stripe `paused` is a deliberate no-op.
-  - `customer.subscription.deleted` → set `status='cancelled'` on both rows
-    (rows preserved for history)
+    member state**, so Stripe `paused` is a deliberate no-op. A `pending` row
+    can only be cancelled by this event, never activated or marked `past_due`.
+  - `customer.subscription.deleted` → set `status='cancelled'` on that
+    subscription row (rows preserved for history). Here and on a `canceled`
+    update, the member is cancelled only when no other subscription of theirs is
+    `active` or `past_due`.
 - **Backend handlers:** `handleUniversityCheckout`,
   `handleUniversitySubscriptionUpdated`, `handleUniversitySubscriptionDeleted`
   in `server/src/services/university-stripe-handler.ts`. All idempotent.
