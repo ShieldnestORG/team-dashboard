@@ -130,6 +130,11 @@ member entity is real, while login reuses the shared magic-link
   Body: `{ email: string, displayName?: string, returnUrl?: string }`.
   `returnUrl` is used only when it is an `https` URL on `coherencedaddy.com` or a
   subdomain; any other value is ignored and the defaults above apply.
+  An email that already has an `active` or `past_due` membership gets `409`
+  `{ "error": "already_member", "message": "…", "billingUrl":
+  "https://app.coherencedaddy.com/billing" }` and no Stripe session is created.
+  This tells the caller that the address is a member; the only limit on the
+  route is the app-wide `globalRateLimit` (300 requests a minute per IP).
 - **Webhook events handled:**
   - `checkout.session.completed` → chains `linkStripeCustomerToAccount`,
     upserts `university_subscriptions` (idempotent on `stripe_subscription_id`)

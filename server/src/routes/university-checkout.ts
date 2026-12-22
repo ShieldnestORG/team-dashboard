@@ -63,6 +63,8 @@ import {
   PLAN_MONTHLY,
   type UniversityPlanKey,
 } from "../services/university-founding.js";
+import { emailHasUniversityAccess } from "../services/university-access.js";
+import { UNIVERSITY_MANAGE_BILLING_URL } from "../services/university-email.js";
 import { logger } from "../middleware/logger.js";
 
 // Per-plan, per-tier Stripe price resolution. Each price resolves by its own
@@ -436,6 +438,27 @@ export function universityCheckoutRoutes(db: Db): Router {
 
     if (!stripeConfigured()) {
       res.status(503).json({ error: "STRIPE_SECRET_KEY not configured" });
+      return;
+    }
+
+    // A second subscription on the same email would bill the member twice.
+    // An unknown answer refuses, like the member count below.
+    try {
+      if (await emailHasUniversityAccess(db, email)) {
+        res.status(409).json({
+          error: "already_member",
+          message:
+            "This email already has an active membership. Sign in to Billing to manage it.",
+          billingUrl: UNIVERSITY_MANAGE_BILLING_URL,
+        });
+        return;
+      }
+    } catch (err) {
+      logger.error(
+        { err, email },
+        "university-checkout: membership lookup failed — refusing checkout rather than risking a double charge",
+      );
+      res.status(503).json({ error: "membership lookup unavailable — try again shortly" });
       return;
     }
 
