@@ -137,6 +137,13 @@ export function watchtowerCheckoutRoutes(db: Db): Router {
   void db;
 
   router.post("/checkout", async (req: Request, res: Response) => {
+    // The same switch starts the weekly job (app.ts): with it off, a buyer
+    // would pay every month and never get a digest.
+    if (process.env.WATCHTOWER_ENABLED !== "true") {
+      res.status(503).json({ error: "Watchtower sign-up is not open right now. You have not been charged." });
+      return;
+    }
+
     const body = (req.body ?? {}) as CheckoutBody;
     const brandName = asString(body.brandName);
     const domain = asString(body.domain);

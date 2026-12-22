@@ -1,0 +1,113 @@
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { watchtowerResults, watchtowerRuns, watchtowerSubscriptions } from "@paperclipai/db";
+import {
+  startNoPgvectorTestDatabase,
+  type NoPgvectorTestDatabase,
+} from "./helpers/embedded-postgres-no-pgvector.js";
+
+// What a paying Watchtower customer actually receives (2026-12-22 audit).
+// Real Postgres, run, payload and callback code; only the engines, the network
+// and the owner alerts are stubbed.
+
+const mocks = vi.hoisted(() => ({
+  answer: "Acme is great.",
+  sendAlert: vi.fn(async () => {}),
+}));
+
+vi.mock("../services/alerting.js", () => ({ sendAlert: mocks.sendAlert }));
+vi.mock("../services/watchtower-engines/index.js", () => ({
+  ALL_ENGINES: [
+    { id: "claude", enabled: () => true, query: async () => ({ ok: true, text: mocks.answer, latencyMs: 1 }) },
+  ],
+}));
+
+// eslint-disable-next-line import/first
+import { runWeeklyWatchtowerJobs } from "../services/watchtower-cron.js";
+
+let testDb: NoPgvectorTestDatabase;
+let fetchMock: ReturnType<typeof vi.fn>;
+
+beforeAll(async () => {
+  testDb = await startNoPgvectorTestDatabase("wt-delivery-");
+}, 120_000);
+
+afterAll(async () => {
+  await testDb?.cleanup();
+});
+
+beforeEach(async () => {
+  vi.clearAllMocks();
+  mocks.answer = "Acme is great.";
+  process.env.WATCHTOWER_CALLBACK_KEY = "test-wt-key";
+  process.env.WATCHTOWER_EMAIL_CALLBACK_URL = "https://storefront.test/api/email/watchtower";
+  fetchMock = vi.fn(async () => new Response("{}", { status: 200 }));
+  vi.stubGlobal("fetch", fetchMock);
+  await testDb.db.delete(watchtowerResults);
+  await testDb.db.delete(watchtowerRuns);
+  await testDb.db.delete(watchtowerSubscriptions);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+async function subscriber(values: Partial<typeof watchtowerSubscriptions.$inferInsert> = {}) {
+  const [row] = await testDb.db
+    .insert(watchtowerSubscriptions)
+    .values({ brandName: "Acme", prompts: ["best crm"], email: "owner@acme.test", ...values })
+    .returning();
+  return row!;
+}
+
+function sentEnvelopes() {
+  return (fetchMock.mock.calls as unknown as Array<[string, { body: string }]>).map(
+    ([, init]) => JSON.parse(init.body) as { kind: string; to: string; data: Record<string, unknown> },
+  );
+}
+
+type AlertCall = [string, string, string, { cooldownKey: string }];
+const alerts = () => mocks.sendAlert.mock.calls as unknown as AlertCall[];
+
+describe("the owner hears about a digest that did not arrive (WT-2)", () => {
+  it("stays quiet when the digest is accepted", async () => {
+    await subscriber();
+    await runWeeklyWatchtowerJobs(testDb.db);
+    expect(sentEnvelopes().map((e) => e.kind)).toEqual(["watchtower_weekly_digest"]);
+    expect(alerts()).toEqual([]);
+  });
+
+  it.each([
+    ["the storefront refuses it", () => new Response("Send failed", { status: 502 })],
+    ["the storefront cannot be reached", () => Promise.reject(new Error("ECONNREFUSED"))],
+  ])("alerts when %s", async (_label, respond) => {
+    const sub = await subscriber();
+    fetchMock.mockImplementation(async () => respond());
+    await runWeeklyWatchtowerJobs(testDb.db);
+    expect(alerts()).toHaveLength(1);
+    const [type, subject, , opts] = alerts()[0]!;
+    expect(type).toBe("watchtower_run_failed");
+    expect(subject).toContain("Acme");
+    expect(opts.cooldownKey).toBe(`watchtower_run_failed:${sub.id}`);
+  });
+
+  it("alerts when the run itself fails", async () => {
+    // promptCap is irrelevant here; a missing results table is a real run failure.
+    await subscriber({ prompts: ["best crm"] });
+    await testDb.db.execute("ALTER TABLE watchtower_results RENAME TO watchtower_results_away");
+    try {
+      const summary = await runWeeklyWatchtowerJobs(testDb.db);
+      expect(summary.errors).toBe(1);
+    } finally {
+      await testDb.db.execute("ALTER TABLE watchtower_results_away RENAME TO watchtower_results");
+    }
+    expect(alerts()).toHaveLength(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("alerts when a paying subscriber has no address to send to", async () => {
+    await subscriber({ email: null });
+    const summary = await runWeeklyWatchtowerJobs(testDb.db);
+    expect(summary.skippedNoRecipient).toBe(1);
+    expect(alerts()).toHaveLength(1);
+  });
+});

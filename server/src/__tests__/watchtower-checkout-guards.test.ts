@@ -89,3 +89,14 @@ describe("returnUrl (WT-3)", () => {
     expect(checkoutArgs().successUrl).not.toContain("\\");
   });
 });
+
+describe("sign-up closed (WT-2)", () => {
+  it.each([undefined, "false", "1"])("answers 503 and sells nothing when WATCHTOWER_ENABLED is %s", async (value) => {
+    if (value === undefined) delete process.env.WATCHTOWER_ENABLED;
+    else process.env.WATCHTOWER_ENABLED = value;
+    const res = await post({});
+    expect(res.status).toBe(503);
+    expect(res.body.error).toMatch(/not open right now/i);
+    expect(mocks.checkout).not.toHaveBeenCalled();
+  });
+});

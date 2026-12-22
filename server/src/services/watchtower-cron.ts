@@ -22,6 +22,7 @@ import {
   sendWatchtowerDigest,
   type WatchtowerWeeklyDigestData,
 } from "./watchtower-email-callback.js";
+import { sendProductAlert } from "./product-alerts.js";
 import { logger } from "../middleware/logger.js";
 
 const WEEKLY_SCHEDULE = "0 9 * * 1"; // Monday 09:00 UTC
@@ -82,6 +83,16 @@ export async function resolveWatchtowerRecipient(
   return subEmail || null;
 }
 
+/** A paying subscriber got no digest this week. */
+function alertNotDelivered(sub: { id: string; brandName: string }, why: string): void {
+  sendProductAlert(
+    "watchtower_run_failed",
+    sub.id,
+    `Watchtower weekly digest not delivered: ${sub.brandName}`,
+    `${why}\n\nSubscription: ${sub.id}\nBrand: ${sub.brandName}`,
+  );
+}
+
 /**
  * Exported for tests — does the same work the cron handler does, returns
  * a summary. Tests inject a `db` against an embedded Postgres.
@@ -129,10 +140,14 @@ export async function runWeeklyWatchtowerJobs(
             },
             "watchtower: digest skipped — no account/email resolvable for subscription (refusing to fall back to shared ops env to prevent cross-customer leak)",
           );
+          alertNotDelivered(sub, "The subscription has no account or email address, so there is nobody to send to.");
           continue;
         }
 
-        await sendDigest(recipient, sub.brandName, result, sub.createdAt);
+        if (!(await sendDigest(recipient, sub.brandName, result, sub.createdAt))) {
+          alertNotDelivered(sub, "The run finished but the storefront did not accept the digest email (see server logs).");
+          continue;
+        }
         logger.info(
           {
             subscriptionId: sub.id,
@@ -147,6 +162,7 @@ export async function runWeeklyWatchtowerJobs(
           { err, subscriptionId: sub.id, brand: sub.brandName },
           "watchtower: subscription run failed",
         );
+        alertNotDelivered(sub, `The weekly run failed: ${(err as Error).message}`);
       }
     }
   });
@@ -225,8 +241,8 @@ async function sendDigest(
   brand: string,
   result: Awaited<ReturnType<typeof runSubscription>>,
   subscriptionCreatedAt: Date,
-): Promise<void> {
-  await sendWatchtowerDigest({
+): Promise<boolean> {
+  return sendWatchtowerDigest({
     kind: "watchtower_weekly_digest",
     to,
     data: buildWeeklyDigestData(brand, result, subscriptionCreatedAt),
@@ -249,6 +265,12 @@ export function startWatchtowerCron(db: Db): void {
         );
       } catch (err) {
         logger.error({ err }, "watchtower: weekly cycle failed");
+        sendProductAlert(
+          "watchtower_run_failed",
+          "cycle",
+          "Watchtower weekly cycle failed",
+          `No digest is guaranteed to have gone out this week: ${(err as Error).message}`,
+        );
         throw err;
       }
     },

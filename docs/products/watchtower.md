@@ -48,6 +48,8 @@ Two design decisions deliberately trade fidelity for shipping speed; both are fl
 
 ## Checkout rules (`POST /api/watchtower/checkout`)
 
+- With `WATCHTOWER_ENABLED` not `"true"` (the switch that starts the weekly job) the route answers `503 { "error": "Watchtower sign-up is not open right now. You have not been charged." }` and creates no Stripe session (2026-12-22; before, it sold the plan anyway).
+- The owner gets an immediate `watchtower_run_failed` alert when a subscriber's weekly run fails, the digest is not accepted by the storefront, or there is no address to send to; and one when the whole cycle throws.
 - `returnUrl` (optional, legacy) is honoured only when it is an `https` address on `coherencedaddy.com` or a subdomain of it; anything else is ignored and the default addresses are used (2026-12-22).
 
 ## Cost per run (default 25 prompts × 5 engines = 125 calls)

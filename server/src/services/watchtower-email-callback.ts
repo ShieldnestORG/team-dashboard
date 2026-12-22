@@ -167,19 +167,21 @@ function callbackEndpoint(): string | null {
   return "https://freetools.coherencedaddy.com/api/email/watchtower";
 }
 
+// Both resolve true only when the storefront accepted the envelope; false means
+// the send was skipped or failed (already logged here). They never throw.
 export async function sendAnswerCheckReport(
   args: SendArgs<AnswerCheckReportData>,
-): Promise<void> {
+): Promise<boolean> {
   return postEnvelope(args);
 }
 
 export async function sendWatchtowerDigest(
   args: SendArgs<WatchtowerWeeklyDigestData>,
-): Promise<void> {
+): Promise<boolean> {
   return postEnvelope(args);
 }
 
-async function postEnvelope<T>(args: SendArgs<T>): Promise<void> {
+async function postEnvelope<T>(args: SendArgs<T>): Promise<boolean> {
   const secret = process.env.WATCHTOWER_CALLBACK_KEY?.trim();
   const endpoint = callbackEndpoint();
 
@@ -188,7 +190,7 @@ async function postEnvelope<T>(args: SendArgs<T>): Promise<void> {
       { kind: args.kind, hasSecret: !!secret, hasEndpoint: !!endpoint },
       "watchtower-email: callback not configured, skipping send",
     );
-    return;
+    return false;
   }
 
   const body = JSON.stringify({
@@ -220,13 +222,15 @@ async function postEnvelope<T>(args: SendArgs<T>): Promise<void> {
         },
         "watchtower-email: callback returned non-2xx",
       );
-      return;
+      return false;
     }
     logger.info({ kind: args.kind, to: args.to }, "watchtower-email: delivered");
+    return true;
   } catch (err) {
     logger.error(
       { err, kind: args.kind, to: args.to },
       "watchtower-email: callback failed",
     );
+    return false;
   }
 }
