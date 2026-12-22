@@ -123,8 +123,11 @@ free-tool call is ~$0.007–0.008 (one prompt × five engines), and the IP
 rate limit caps daily exposure per visitor at ~$0.01.
 
 The keyword-targeted public surface for the paid product lives at
-`coherencedaddy.com/watchtower-home` (signup form + Stripe checkout
-handoff + competitor comparison table). Both pages were sized against
+`coherencedaddy.com/watchtower` (signup form + Stripe checkout
+handoff + competitor comparison table). The upgrade link in the report email
+and on the 429 reply is `WATCHTOWER_CHECKOUT_PUBLIC_URL`, default
+`https://coherencedaddy.com/watchtower` (until 2026-12-22 the default was
+`/watchtower-home#pricing`, a 404; report emails already sent still carry it). Both pages were sized against
 the May 2026 SERP/competitor research (see commit message of the wedge
 PR for the source list).
 
@@ -148,8 +151,7 @@ PR for the source list).
   (kinds: `watchtower_weekly_digest`, `answer_check_report`)
 - Storefront pages (separate repo `coherencedaddy-landing`):
   - `app/tools/answer-check/page.tsx` + `components/tools/AnswerCheckTool.tsx` — free single-prompt wedge tool (kept under /tools because it IS a free utility)
-  - `app/watchtower-home/page.tsx` + `components/tools/WatchtowerSignup.tsx` — paid product landing + signup form (canonical surface)
-  - `app/tools/watchtower/page.tsx` — 301 redirect to `/watchtower-home` (preserves any links shared during the brief 2026-05-09 launch window)
+  - `app/watchtower/page.tsx` + `components/tools/WatchtowerSignup.tsx` — paid product landing + signup form (canonical surface)
   - `app/api/email/watchtower/route.ts`, `lib/watchtower-email.ts`
 - Tests: `server/src/__tests__/watchtower-monitor.test.ts`,
   `watchtower-engines.test.ts`, `watchtower-stripe-handler.test.ts`

@@ -105,7 +105,7 @@ Vercel = the public storefront's Vercel project env settings.
 | `UNIVERSITY_CANCEL_URL` | VPS | (default in code) | Default cancel_url base for University checkout. Falls back to `https://coherencedaddy.com/university` (storefront signup). |
 | `WATCHTOWER_CALLBACK_KEY` | VPS + Vercel (storefront) | ✅ set on VPS | HMAC shared secret signing `/api/email/watchtower` envelopes (digest + answer-check report). **Must match on both ends or emails fail signature.** Verify the same value is in the Vercel storefront's env. |
 | `WATCHTOWER_EMAIL_CALLBACK_URL` | VPS | ✅ set | Storefront receiver for HMAC-signed email envelopes (default falls back to the freetools.* alias which 301-redirects to coherencedaddy.com). |
-| `WATCHTOWER_CHECKOUT_PUBLIC_URL` | VPS | (default in code) | URL embedded in 429 rate-limit responses for `/api/public/answer-check/run`. Falls back to `coherencedaddy.com/watchtower-home#pricing`. |
+| `WATCHTOWER_CHECKOUT_PUBLIC_URL` | VPS | (default in code) | URL embedded in 429 rate-limit responses for `/api/public/answer-check/run`. Falls back to `https://coherencedaddy.com/watchtower` (until 2026-12-22: `coherencedaddy.com/watchtower-home#pricing`, a 404). |
 
 ## Standard operations
 
