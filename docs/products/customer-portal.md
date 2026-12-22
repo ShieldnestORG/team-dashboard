@@ -94,6 +94,19 @@ V1 resolves on **email** only (no multi-tenant workspaces yet):
    (Stripe webhook flow will populate `customer_accounts.stripe_customer_id`
    on first purchase). Until then, bundles return an empty list.
 
+### University membership access
+
+One rule (`server/src/services/university-access.ts`): a `university_members` row
+with status `active` or `past_due` has access. `pending` (payment not cleared yet)
+and `cancelled` do not. It applies to the `/me` entitlement **and** to every
+member API endpoint under `/api/portal/university/*` (403
+`{"error": "University membership required"}`).
+
+Billing is the exception: `POST /stripe-portal` stays status-blind, so a cancelled
+member can still reach their Stripe billing page. The `/university/cancel`,
+`/university/pause` and `/university/reactivate` actions are member endpoints and
+answer 403 once a membership has ended.
+
 Future work (out of scope for MVP): a customer can have multiple companies and
 a portal session can switch between them.
 

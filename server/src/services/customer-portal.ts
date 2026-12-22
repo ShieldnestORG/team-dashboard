@@ -55,6 +55,7 @@ import {
 } from "../secrets/local-encrypted-provider.js";
 import { sendCreditscoreEmail } from "./creditscore-email-callback.js";
 import { voiceBudgetService } from "./voice-budget.js";
+import { universityHasAccessStatus } from "./university-access.js";
 import leoProfanity from "leo-profanity";
 import { logger } from "../middleware/logger.js";
 import { getEmbedding } from "./intel-embeddings.js";
@@ -906,10 +907,7 @@ export function customerPortalService(db: Db) {
             sql`LOWER(${universityMembers.email}) = ${email}`,
             eq(universityMembers.accountId, account.id),
           ),
-          or(
-            eq(universityMembers.status, "active"),
-            eq(universityMembers.status, "past_due"),
-          ),
+          universityHasAccessStatus(),
         ),
       )
       .orderBy(desc(universityMembers.createdAt))
@@ -1089,16 +1087,46 @@ export function customerPortalService(db: Db) {
   }
 
   /**
-   * Is this account a Coherent Ones University member?
+   * Does this account have University ACCESS today? This is the member API gate:
+   * an 'active' or 'past_due' membership, the same rule as the entitlement in
+   * getAccountWithEntitlements. Matched on account_id OR email (the same
+   * durable join keys).
+   *
+   * For billing management use hasUniversityBillingRecord instead — a cancelled
+   * member has no access but must still reach their Stripe billing.
+   */
+  async function isUniversityAccount(accountId: string): Promise<boolean> {
+    const account = await getAccount(accountId);
+    if (!account) return false;
+    const email = normalizeEmail(account.email);
+    const rows = await db
+      .select({ id: universityMembers.id })
+      .from(universityMembers)
+      .where(
+        and(
+          or(
+            sql`LOWER(${universityMembers.email}) = ${email}`,
+            eq(universityMembers.accountId, account.id),
+          ),
+          universityHasAccessStatus(),
+        ),
+      )
+      .limit(1);
+    return rows.length > 0;
+  }
+
+  /**
+   * Has this account EVER had a University membership row, whatever its status?
    *
    * University bills on a SEPARATE Stripe account (Starwise Ventures), so the
    * billing-portal route needs to know whether to authenticate with the
-   * University key. We match on account_id OR email (the same durable join keys
-   * getAccountWithEntitlements uses) and ignore status on purpose: a cancelled
-   * or past_due member's stripe_customer_id still lives on Starwise, and they
-   * may open the billing portal to reactivate or update a card.
+   * University key. Status-blind on purpose: a cancelled member's
+   * stripe_customer_id still lives there, and they may open the billing portal
+   * to see invoices or update a card. Never use this to grant access.
    */
-  async function isUniversityAccount(accountId: string): Promise<boolean> {
+  async function hasUniversityBillingRecord(
+    accountId: string,
+  ): Promise<boolean> {
     const account = await getAccount(accountId);
     if (!account) return false;
     const email = normalizeEmail(account.email);
@@ -1128,7 +1156,7 @@ export function customerPortalService(db: Db) {
    * edge in /stripe-portal.
    *
    * Matches on account_id OR email (same durable join keys as
-   * isUniversityAccount / getAccountWithEntitlements), ignores status (a
+   * hasUniversityBillingRecord / getAccountWithEntitlements), ignores status (a
    * past_due/cancelled member still has a Starwise customer they may manage),
    * and returns the most recently created subscription's customer id.
    */
@@ -1906,8 +1934,8 @@ export function customerPortalService(db: Db) {
   // account — the identity key the training scores table uses (same key as
   // university_voice_meter / university_coherence_checks). Matches on the
   // durable lowercased email OR the linked account_id, newest row first.
-  // Status-blind on purpose: the route gate (isUniversityAccount) is also
-  // status-blind, so a member who passes the gate always resolves here.
+  // Status-blind: the route gate (isUniversityAccount) has already required an
+  // active or past_due row, so a member who passes the gate resolves here.
   async function resolveTrainingMemberId(
     accountId: string,
   ): Promise<string | null> {
@@ -3969,6 +3997,7 @@ export function customerPortalService(db: Db) {
     revokeCredentialById,
     revokeCredentialByKind,
     isUniversityAccount,
+    hasUniversityBillingRecord,
     getUniversityStripeCustomerId,
     getUniversityStripeSubscriptionId,
     recordCancelFeedback,
