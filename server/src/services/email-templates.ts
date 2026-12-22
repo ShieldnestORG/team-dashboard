@@ -14,6 +14,7 @@
 import { createTransport, type Transporter } from "nodemailer";
 import { logger } from "../middleware/logger.js";
 import { sendMailBrevoFirst, brevoConfigured } from "./brevo.js";
+import { sendAlert, type AlertType } from "./alerting.js";
 import {
   CARD,
   HAIRLINE,
@@ -797,23 +798,53 @@ export async function sendSharerWelcomeEmail(input: SharerWelcomeInput): Promise
 // Public API
 // ---------------------------------------------------------------------------
 
+// What the owner gets for each template. "bcc": a copy of the mail, only for a
+// mail that carries no credential, token or private link. "notice": an alert
+// naming the template and the recipient, nothing else. A new template does not
+// compile until it is listed here; when in doubt it is "notice".
+export const OWNER_COPY: Record<EmailTemplate, "bcc" | "notice"> = {
+  "directory-welcome": "bcc",
+  "partner-welcome": "notice", // dashboard token
+  "intel-welcome": "notice", // raw API key
+  "checkout-reminder": "notice", // checkout session link
+  "renewal-reminder": "notice", // billing management link
+  "affiliate-application": "bcc",
+  "affiliate-approved": "bcc",
+  "affiliate-reset-password": "notice", // reset link
+  "affiliate-pending-digest": "bcc",
+  "affiliate-commission-created": "bcc",
+  "affiliate-commission-approved": "bcc",
+  "affiliate-payout-sent": "bcc",
+  "affiliate-payout-held": "bcc",
+  "affiliate-lock-expired": "bcc",
+  "affiliate-lead-status-change": "bcc",
+  "affiliate-tier-upgraded": "bcc",
+  "affiliate-violation-warning": "bcc",
+  "affiliate-suspended": "bcc",
+  "affiliate-giveaway-winner": "bcc",
+  "affiliate-reengagement": "bcc",
+  "affiliate-merch-shipped": "bcc",
+};
+
 /**
  * Send a transactional email using one of the named templates.
- * Silently skips if SMTP is not configured.
+ * Silently skips if SMTP is not configured. Never throws on a failed send:
+ * answers true only when the mail was handed to a transport.
  */
 export async function sendTransactional(
   template: EmailTemplate,
   to: string,
   vars: EmailVars,
-): Promise<void> {
+): Promise<boolean> {
   const transport = getTransporter();
   if (!transport && !brevoConfigured()) {
     logger.warn({ template, to }, "email-templates: no transport (Brevo/SMTP) — email skipped");
-    return;
+    return false;
   }
 
   const from = process.env.ALERT_EMAIL_FROM ?? "noreply@coherencedaddy.com";
-  const bcc = process.env.ALERT_EMAIL_TO ?? undefined;
+  const owner = process.env.ALERT_EMAIL_TO ?? undefined;
+  const bcc = OWNER_COPY[template] === "bcc" ? owner : undefined;
 
   let subject: string;
   let html: string;
@@ -886,19 +917,30 @@ export async function sendTransactional(
     default: {
       const _exhaustive: never = template;
       logger.error({ template: _exhaustive }, "email-templates: unknown template");
-      return;
+      return false;
     }
   }
 
   try {
     // Brevo-first; falls back to Proton SMTP if Brevo is unconfigured or fails.
     const sent = await sendMailBrevoFirst({ from, to, bcc, subject, html, text }, transport);
-    if (sent) {
-      logger.info({ template, to }, "email-templates: sent");
-    } else {
+    if (!sent) {
       logger.warn({ template, to }, "email-templates: send dropped (Brevo unconfigured/failed and no SMTP fallback)");
+      return false;
     }
+    logger.info({ template, to }, "email-templates: sent");
   } catch (err) {
     logger.error({ err, template, to }, "email-templates: send failed");
+    return false;
   }
+
+  if (owner && OWNER_COPY[template] === "notice") {
+    await sendAlert(
+      "customer_email_sent" as AlertType,
+      `Email sent: ${template}`,
+      `Template: ${template}\nTo: ${to}\n\nNo copy is attached: this mail carries a key, token or private link.`,
+      { cooldownKey: `customer_email_sent:${template}:${to}` },
+    );
+  }
+  return true;
 }

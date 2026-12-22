@@ -79,6 +79,16 @@ Intel API is included in the **AEO Scale** bundle and **All-Inclusive** package.
 
 ---
 
+## Owner copies of transactional mail (2026-12-22)
+
+`sendTransactional` (`services/email-templates.ts`) no longer BCCs `ALERT_EMAIL_TO` on every template. The
+`OWNER_COPY` table there sets each one: `bcc` (no credential in the mail) or `notice` (the owner gets a
+`customer_email_sent` alert with the template and recipient only). `notice`: `intel-welcome` (raw API key),
+`partner-welcome` (dashboard token), `affiliate-reset-password` (reset link), `checkout-reminder`,
+`renewal-reminder`. Copies of these already sent to the owner inbox still hold live keys and tokens.
+
+---
+
 ## Upsell / Cross-Sell
 
 - Free tier users hitting quota limit → upgrade prompt inline in API response headers (`X-Quota-Remaining`, `X-Upgrade-URL`)
