@@ -289,49 +289,29 @@ export function directoryListingsRoutes(db: Db): Router {
         return;
       }
 
-      // Look up or create a stub company
-      const existing = await db
-        .select()
+      // Read only: nothing here may write to the public company row, and an
+      // unknown slug never creates one (anyone can call this, unpaid).
+      const [company] = await db
+        .select({ id: intelCompanies.id })
         .from(intelCompanies)
         .where(eq(intelCompanies.slug, companySlug))
         .limit(1);
-
-      let companyId: number;
-      if (existing.length > 0) {
-        companyId = existing[0].id;
-        // Update contact email/name if missing
-        const patch: Record<string, unknown> = {};
-        if (!existing[0].contactEmail && email) patch.contactEmail = email;
-        if (!existing[0].contactName && contactName) patch.contactName = contactName;
-        if (Object.keys(patch).length > 0) {
-          await db.update(intelCompanies).set(patch).where(eq(intelCompanies.id, companyId));
-        }
-      } else {
-        // Create minimal stub
-        const inserted = await db
-          .insert(intelCompanies)
-          .values({
-            slug: companySlug,
-            name: contactName || companySlug,
-            category: "Unknown",
-            directory: "crypto",
-            description: "",
-            contactEmail: email,
-            contactName: contactName || null,
-            contactSource: "self_serve",
-          })
-          .returning({ id: intelCompanies.id });
-        companyId = inserted[0].id;
+      if (!company) {
+        res.status(404).json({
+          error:
+            "We could not find that company in the directory. Email info@coherencedaddy.com and we will help you get listed.",
+        });
+        return;
       }
 
-      // Ensure contact email is set before checkout (required by createCheckoutSession)
-      await db
-        .update(intelCompanies)
-        .set({ contactEmail: email, contactSource: "self_serve" })
-        .where(eq(intelCompanies.id, companyId));
-
-      // Create Stripe Checkout session (inserts checkout_sent listing row)
-      const { url, listingId } = await svc.createCheckoutSession({ companyId, tier });
+      // Create Stripe Checkout session (inserts checkout_sent listing row,
+      // which holds the buyer's contact until and after payment)
+      const { url, listingId } = await svc.createCheckoutSession({
+        companyId: company.id,
+        tier,
+        contactEmail: email,
+        contactName,
+      });
 
       logger.info({ companySlug, tier, listingId }, "directory-listings: public enroll checkout created");
       res.json({ checkoutUrl: url, sessionId: listingId });

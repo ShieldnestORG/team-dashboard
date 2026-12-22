@@ -25,6 +25,10 @@ export const directoryListings = pgTable(
     stripeCheckoutSessionId: text("stripe_checkout_session_id"),
     stripePriceId: text("stripe_price_id"),
     checkoutUrl: text("checkout_url"),
+    // Who bought this listing. Private: kept here so a public enroll never
+    // writes to the public intel_companies row (migration 0159).
+    contactEmail: text("contact_email"),
+    contactName: text("contact_name"),
     startedAt: timestamp("started_at", { withTimezone: true }),
     currentPeriodEnd: timestamp("current_period_end", { withTimezone: true }),
     canceledAt: timestamp("canceled_at", { withTimezone: true }),

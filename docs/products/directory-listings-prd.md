@@ -22,7 +22,7 @@ Paid placement in the Coherence Daddy AI/blockchain company directory (`director
 | **Verified** | $499/mo | Verified badge, top-3 placement, **5 content mentions/mo**, quarterly AEO strategy review doc | Monthly mentions; quarterly review in month 3 | ✅ Stripe integrated |
 | **Boosted** | $1,499/mo | Homepage spotlight, cross-directory promotion, **15 content mentions/mo**, **monthly** AEO strategy review, dedicated account manager agent, full analytics dashboard | Biweekly (8 + 7 mentions split across month) | ✅ Stripe integrated |
 
-**Stripe price IDs:** Configured via `STRIPE_PRICE_DIRECTORY_FEATURED`, `STRIPE_PRICE_DIRECTORY_VERIFIED`, `STRIPE_PRICE_DIRECTORY_BOOSTED` env vars.
+**Stripe price IDs:** Configured via `STRIPE_PRICE_FEATURED`, `STRIPE_PRICE_VERIFIED`, `STRIPE_PRICE_BOOSTED` env vars (`LISTING_TIERS` in `services/directory-listings.ts`).
 
 ---
 
@@ -73,6 +73,22 @@ directoryListingMentions
 - `directory-mentions-blaze` — monthly, triggers Blaze for Featured+ listings within quota
 - `directory-mentions-prism` — monthly, triggers Prism for Verified+ listings
 - `directory-review-sage` — monthly for Boosted, quarterly for Verified; triggers Sage AEO review
+
+---
+
+## Public enroll, buyer contact and ownership check (2026-12-22)
+
+`POST /api/directory-listings/public/enroll` (no auth; body `{ companySlug, email, tier, contactName? }`):
+
+- Only an existing company can be bought. An unknown slug answers **404** with a message to email
+  info@coherencedaddy.com; no company entry is created.
+- Nothing is written to `intel_companies`, which the open `/api/intel` endpoints serve. The buyer's email and name are
+  stored on the listing row (`directory_listings.contact_email` / `contact_name`, migration 0159). The welcome mail
+  after payment goes to that address (or the one Stripe collected, for an older row).
+- Each paid listing sends the owner a `directory_listing_sale` alert with the buyer. **Nothing checks ownership
+  automatically and the badge shows as soon as payment lands**: a person has to check, and cancel the listing if the
+  buyer does not own the company.
+- Migration 0159 must be applied before this code is deployed.
 
 ---
 
