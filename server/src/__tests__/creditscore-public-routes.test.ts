@@ -48,37 +48,30 @@ function sign(pathWithQuery: string, key = KEY): string {
 
 describe("GET /api/creditscore/entitlement", () => {
   const path = "/api/creditscore/entitlement?email=buyer%40acme.test";
+  const now = () => Math.floor(Date.now() / 1000);
 
   beforeEach(() => {
     vi.clearAllMocks();
     process.env.CREDITSCORE_CALLBACK_KEY = KEY;
   });
 
-  it("refuses an unsigned request without looking anything up", async () => {
-    const res = await request(local.via(makeApp())).get(path);
+  function ask(opts: { ts?: string; signed?: string; key?: string; url?: string; send?: boolean } = {}) {
+    const ts = opts.ts ?? String(now());
+    const req = request(local.via(makeApp())).get(opts.url ?? path);
+    if (opts.send === false) return req;
+    return req
+      .set("X-Creditscore-Timestamp", ts)
+      .set("X-Creditscore-Signature", sign(opts.signed ?? `entitlement:v1:${ts}:GET:${path}`, opts.key));
+  }
+
+  async function refused(res: { status: number; body: unknown }) {
     expect(res.status).toBe(401);
     expect(res.body).toEqual({ error: "Unauthorized" });
     expect(mocks.resolveEntitlement).not.toHaveBeenCalled();
-  });
+  }
 
-  it("refuses a signature made with another key or for another query", async () => {
-    const app = makeApp();
-    for (const bad of [sign(path, "other-key"), sign("/api/creditscore/entitlement?domain=acme.test")]) {
-      const res = await request(local.via(app)).get(path).set("X-Creditscore-Signature", bad);
-      expect(res.status).toBe(401);
-    }
-    expect(mocks.resolveEntitlement).not.toHaveBeenCalled();
-  });
-
-  it("refuses everyone when the shared key is not configured", async () => {
-    delete process.env.CREDITSCORE_CALLBACK_KEY;
-    const res = await request(local.via(makeApp())).get(path).set("X-Creditscore-Signature", sign(path, ""));
-    expect(res.status).toBe(401);
-    expect(mocks.resolveEntitlement).not.toHaveBeenCalled();
-  });
-
-  it("answers a caller that signed the path and query with the shared key", async () => {
-    const res = await request(local.via(makeApp())).get(path).set("X-Creditscore-Signature", sign(path));
+  it("answers a caller that signed the time, method, path and query", async () => {
+    const res = await ask();
     expect(res.status).toBe(200);
     expect(res.body).toEqual({
       active: true,
@@ -88,6 +81,22 @@ describe("GET /api/creditscore/entitlement", () => {
     });
     expect(mocks.resolveEntitlement).toHaveBeenCalledWith({ domain: undefined, email: "buyer@acme.test" });
   });
+
+  it("refuses an unsigned request", async () => refused(await ask({ send: false })));
+  it("refuses another key", async () => refused(await ask({ key: "other-key" })));
+  it("refuses everyone when the key is not configured", async () => {
+    delete process.env.CREDITSCORE_CALLBACK_KEY;
+    await refused(await ask({ key: "" }));
+  });
+  it("refuses an expired signature", async () => refused(await ask({ ts: String(now() - 301) })));
+  it("refuses a timestamp too far in the future", async () => refused(await ask({ ts: String(now() + 310) })));
+  it.each(["", "soon", "1e9", "-5"])("refuses the malformed timestamp %j", async (ts) => refused(await ask({ ts })));
+  it("refuses a signature for another method", async () =>
+    refused(await ask({ signed: `entitlement:v1:${now()}:POST:${path}` })));
+  it("refuses a signature over the bare path (the old recipe, or another purpose)", async () =>
+    refused(await ask({ signed: path })));
+  it("refuses a changed query", async () =>
+    refused(await ask({ url: "/api/creditscore/entitlement?email=other%40acme.test" })));
 });
 
 describe("public writes (SS-11)", () => {

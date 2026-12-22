@@ -39,13 +39,20 @@ const publicWriteLimit = () =>
 // A real free-audit result is at most three pages of 60,000 characters.
 const MAX_AUDIT_RESULT_CHARS = 1_000_000;
 
-// Server-to-server proof for reads that answer about a person: the caller signs
-// the request's path and query with the key already shared with the storefront.
-function hasCallbackSignature(req: Request): boolean {
+// Server-to-server proof for reads that answer about a person, with the key
+// already shared with the storefront. The signed text names its purpose, method,
+// path, query and time, so a captured header stops working after 5 minutes and
+// cannot be reused for anything else.
+const SIGNATURE_MAX_SKEW_SECONDS = 300;
+
+function hasEntitlementSignature(req: Request): boolean {
   const secret = process.env.CREDITSCORE_CALLBACK_KEY?.trim();
   if (!secret) return false;
+  const ts = String(req.headers["x-creditscore-timestamp"] ?? "");
+  if (!/^\d{1,12}$/.test(ts)) return false;
+  if (Math.abs(Math.floor(Date.now() / 1000) - Number(ts)) > SIGNATURE_MAX_SKEW_SECONDS) return false;
   const given = Buffer.from(String(req.headers["x-creditscore-signature"] ?? ""));
-  const expected = Buffer.from(signBody(req.originalUrl, secret));
+  const expected = Buffer.from(signBody(`entitlement:v1:${ts}:GET:${req.originalUrl}`, secret));
   return given.length === expected.length && timingSafeEqual(given, expected);
 }
 
@@ -256,7 +263,7 @@ export function creditscoreRoutes(db: Db): Router {
   // GET /api/creditscore/entitlement?domain=X&email=Y — signed callers only.
   // It says whether an address or domain pays for a plan, so it is not public.
   router.get("/entitlement", async (req: Request, res: Response) => {
-    if (!hasCallbackSignature(req)) {
+    if (!hasEntitlementSignature(req)) {
       res.status(401).json({ error: "Unauthorized" });
       return;
     }

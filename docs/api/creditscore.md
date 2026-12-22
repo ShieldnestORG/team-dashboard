@@ -93,7 +93,7 @@ Returns `{ received: true, handled: true, type }` on success; `400` on invalid s
 
 ### `GET /api/creditscore/entitlement?domain=X&email=Y`
 
-Server-to-server only (since 2026-12-22; it was public before, so anyone could ask about any address). Send `X-Creditscore-Signature: v1=<hex HMAC-SHA256(CREDITSCORE_CALLBACK_KEY, path-with-query)>`, signing the path and query exactly as sent, e.g. `/api/creditscore/entitlement?email=a%40b.com`. Without it, or when the key is not configured, the answer is `401 { "error": "Unauthorized" }`. No browser page calls this route; the storefront's `vercel.json` rewrite for it now only reaches that 401.
+Server-to-server only (since 2026-12-22; it was public before, so anyone could ask about any address). Send `X-Creditscore-Timestamp: <unix seconds>` and `X-Creditscore-Signature: v1=<hex HMAC-SHA256(CREDITSCORE_CALLBACK_KEY, "entitlement:v1:<ts>:GET:<path-with-query>")>`, signing the path and query exactly as sent, e.g. `entitlement:v1:1766400000:GET:/api/creditscore/entitlement?email=a%40b.com`. A timestamp more than 5 minutes from the server clock is refused. Without a valid pair, or when the key is not configured, the answer is `401 { "error": "Unauthorized" }`. No browser page calls this route; the storefront's `vercel.json` rewrite for it now only reaches that 401.
 
 At least one of `domain` or `email` required. Resolves the highest-tier active standalone CreditScore subscription matching either filter.
 
