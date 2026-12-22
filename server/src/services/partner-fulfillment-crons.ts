@@ -67,7 +67,7 @@ export const TIER_CONTENT_PLAN: Record<string, Array<{ personality: string; cont
   ],
 };
 
-async function getMentionsThisMonth(db: Db, partnerId: string): Promise<number> {
+async function getMentionsThisMonth(db: Db, partnerId: string, onlyPublished: boolean): Promise<number> {
   const startOfMonth = new Date();
   startOfMonth.setDate(1);
   startOfMonth.setHours(0, 0, 0, 0);
@@ -77,9 +77,77 @@ async function getMentionsThisMonth(db: Db, partnerId: string): Promise<number> 
     WHERE partner_id = ${partnerId}::uuid
       AND content_type <> 'strategy_doc'
       AND created_at >= ${startOfMonth.toISOString()}
+      ${onlyPublished ? sql`AND status = 'published'` : sql``}
   `);
   const rows = result as unknown as Array<{ cnt: number }>;
   return rows[0]?.cnt ?? 0;
+}
+
+type Partner = typeof partnerCompanies.$inferSelect;
+
+/** Makes what is still missing from this month's quota. A draft nobody
+ *  published is not a delivered mention, so only published items count. */
+async function generateMentionsForPartner(db: Db, partner: Partner): Promise<void> {
+  const quota = TIER_QUOTA[partner.tier] ?? 0;
+  if (quota === 0) return;
+
+  const published = await getMentionsThisMonth(db, partner.id, true);
+  const toGenerate = (TIER_CONTENT_PLAN[partner.tier] ?? []).slice(published, quota);
+  if (toGenerate.length === 0) return;
+
+  const failures: string[] = [];
+  for (const item of toGenerate) {
+    try {
+      await contentService(db).generate({
+        personalityId: item.personality,
+        contentType: item.contentType,
+        topic: `${partner.name} — ${partner.industry === "Unknown" ? "" : `${partner.industry} `}partner spotlight`,
+        companyId: COMPANY_ID,
+        partnerId: partner.id,
+      });
+      await trackPartnerMention(db, partner.slug);
+    } catch (err) {
+      failures.push(errorKind(err));
+      logger.error(
+        { err, partnerId: partner.id, personality: item.personality },
+        "partner:mentions — generation failed",
+      );
+    }
+  }
+
+  if (failures.length > 0 && partner.isPaying) {
+    await alertUndelivered(
+      partner,
+      "content mentions",
+      `${failures.length} of ${toGenerate.length} pieces failed (${[...new Set(failures)].join(", ")})`,
+    );
+  }
+  logger.info(
+    { partnerId: partner.id, tier: partner.tier, generated: toGenerate.length - failures.length },
+    "partner:mentions — batch complete",
+  );
+}
+
+async function mentionsBatchFailed(partner: Partner, err: unknown): Promise<void> {
+  logger.error({ err, partnerId: partner.id }, "partner:mentions — batch failed");
+  if (partner.isPaying) await alertUndelivered(partner, "content mentions", `batch failed (${errorKind(err)})`);
+}
+
+const firstBatchRunning = new Set<string>();
+
+/** The first month's mentions, on activation rather than on the next 1st. */
+export async function runFirstMentionBatch(db: Db, partner: Partner): Promise<void> {
+  if (firstBatchRunning.has(partner.id)) return;
+  firstBatchRunning.add(partner.id);
+  try {
+    // A redelivered payment event must not make a second batch.
+    if ((await getMentionsThisMonth(db, partner.id, false)) > 0) return;
+    await generateMentionsForPartner(db, partner);
+  } catch (err) {
+    await mentionsBatchFailed(partner, err);
+  } finally {
+    firstBatchRunning.delete(partner.id);
+  }
 }
 
 async function generatePartnerMentions(db: Db): Promise<void> {
@@ -94,39 +162,11 @@ async function generatePartnerMentions(db: Db): Promise<void> {
     );
 
   for (const partner of activePartners) {
-    const quota = TIER_QUOTA[partner.tier] ?? 0;
-    if (quota === 0) continue;
-
-    const generated = await getMentionsThisMonth(db, partner.id);
-    const remaining = quota - generated;
-    if (remaining <= 0) continue;
-
-    const plan = TIER_CONTENT_PLAN[partner.tier] ?? [];
-    const toGenerate = plan.slice(generated, generated + remaining);
-
-    for (const item of toGenerate) {
-      try {
-        const svc = contentService(db);
-        await svc.generate({
-          personalityId: item.personality,
-          contentType: item.contentType,
-          topic: `${partner.name} — ${partner.industry === "Unknown" ? "" : `${partner.industry} `}partner spotlight`,
-          companyId: COMPANY_ID,
-          partnerId: partner.id,
-        });
-        await trackPartnerMention(db, partner.slug);
-      } catch (err) {
-        logger.error(
-          { err, partnerId: partner.id, personality: item.personality },
-          "partner:mentions — generation failed",
-        );
-      }
+    try {
+      await generateMentionsForPartner(db, partner);
+    } catch (err) {
+      await mentionsBatchFailed(partner, err);
     }
-
-    logger.info(
-      { partnerId: partner.id, tier: partner.tier, generated: toGenerate.length },
-      "partner:mentions — batch complete",
-    );
   }
 }
 

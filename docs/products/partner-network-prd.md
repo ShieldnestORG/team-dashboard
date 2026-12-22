@@ -157,6 +157,15 @@ A self-serve partner has no description unless onboarding ran (public sign-up do
 
 ---
 
+## When mentions are written (2026-12-22, audit PDS-08)
+
+A paid activation starts the first month's batch at once (in the background, skipped if the partner already has pieces
+this month); the 1st-of-month job covers later months. Only **published** pieces count toward the quota, so unpublished
+drafts no longer use it up. Failures for a paying partner alert the owner (`partner_fulfillment_failed`). A partner who
+activates on the 1st before 10:00 UTC gets a second set of drafts from the monthly job unless the first set was published.
+
+---
+
 ## Fulfillment Deliverable Matrix
 
 ```

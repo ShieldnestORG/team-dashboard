@@ -515,6 +515,11 @@ async function handlePartnerStripeEvent(
             ].join("\n"),
             { cooldownKey: `partner_sale:${partnerSlug}` },
           );
+
+          // Not awaited: writing the pieces takes minutes and Stripe is waiting.
+          void import("../services/partner-fulfillment-crons.js")
+            .then((m) => m.runFirstMentionBatch(db, partner))
+            .catch((err) => logger.error({ err, partnerSlug }, "partner: first mention batch failed"));
         } else {
           await sendAlert(
             "partner_fulfillment_failed" as AlertType,

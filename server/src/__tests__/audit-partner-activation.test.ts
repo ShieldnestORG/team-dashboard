@@ -12,6 +12,7 @@ import { realDbAvailable, startRealTestDb } from "./helpers/real-test-db.js";
 const mocks = vi.hoisted(() => ({
   send: vi.fn(async () => true),
   alert: vi.fn(async () => {}),
+  llm: vi.fn(),
 }));
 
 vi.mock("../services/stripe-client.js", () => ({
@@ -21,6 +22,8 @@ vi.mock("../services/stripe-client.js", () => ({
 }));
 vi.mock("../services/email-templates.js", () => ({ sendTransactional: mocks.send }));
 vi.mock("../services/alerting.js", () => ({ sendAlert: mocks.alert }));
+vi.mock("../services/llm-client.js", () => ({ callLlmGenerate: mocks.llm }));
+vi.mock("../services/intel-embeddings.js", () => ({ getEmbedding: vi.fn(async () => null) }));
 
 // eslint-disable-next-line import/first
 import { directoryListingsWebhookRoutes } from "../routes/directory-listings.js";
@@ -56,7 +59,11 @@ describeDb("partner activation on checkout.session.completed (real SQL)", () => 
     else process.env.STRIPE_WEBHOOK_SECRET_DIRECTORY = savedSecret;
   });
 
-  beforeEach(() => vi.clearAllMocks());
+  const written = async () => ({ text: "Good bread.", provider: "ollama", model: "stub" });
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.llm.mockImplementation(written);
+  });
 
   async function partner(slug: string, over: { featured?: boolean; order?: number; website?: string | null } = {}) {
     await db.execute(sql`
@@ -122,5 +129,45 @@ describeDb("partner activation on checkout.session.completed (real SQL)", () => 
     await pay("ghost");
     expect(alerts("partner_fulfillment_failed")).toHaveLength(1);
     expect(alerts("partner_sale")).toHaveLength(0);
+  });
+
+  const pieces = async (slug: string) =>
+    (await db.execute(sql`
+      SELECT c.id FROM content_items c JOIN partner_companies p ON p.id = c.partner_id WHERE p.slug = ${slug}
+    `)) as unknown as unknown[];
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 400));
+
+  it("writes the first month's mentions on activation, once", async () => {
+    await partner("early");
+    await pay("early");
+    await vi.waitFor(async () => expect(await pieces("early")).toHaveLength(2), { timeout: 5000 });
+    await pay("early"); // Stripe redelivers
+    await settle();
+    expect(await pieces("early")).toHaveLength(2);
+    expect(alerts("partner_fulfillment_failed")).toHaveLength(0);
+  });
+
+  it("answers Stripe without waiting for the writing", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    mocks.llm.mockImplementation(async () => {
+      await gate;
+      return written();
+    });
+    await partner("slow");
+    await pay("slow"); // returns 200 while the model is still "thinking"
+    expect(await pieces("slow")).toHaveLength(0);
+    release();
+    await vi.waitFor(async () => expect(await pieces("slow")).toHaveLength(2), { timeout: 5000 });
+  });
+
+  it("alerts when a paying partner's pieces cannot be written", async () => {
+    mocks.llm.mockRejectedValue(new Error("secret-host refused"));
+    await partner("unlucky");
+    await pay("unlucky");
+    await vi.waitFor(() => expect(alerts("partner_fulfillment_failed")).toHaveLength(1), { timeout: 5000 });
+    const [, , body] = alerts("partner_fulfillment_failed")[0];
+    expect(body).toContain("2 of 2 pieces failed (Error)");
+    expect(body).not.toContain("secret-host");
   });
 });

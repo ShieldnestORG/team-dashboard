@@ -203,4 +203,15 @@ describeDb("partner fulfillment crons (real SQL, stubbed LLM and mailer)", () =>
       }
     });
   });
+
+  it("counts only published pieces toward the month's quota", async () => {
+    const id = await partner("half", { tier: "proof" });
+    await run("partner:mentions:generate");
+    await db.execute(sql`
+      UPDATE content_items SET status = 'published'
+      WHERE id = (SELECT id FROM content_items WHERE partner_id = ${id}::uuid LIMIT 1)`);
+    await run("partner:mentions:generate");
+    // One was published, so one more is owed; the unpublished draft does not count.
+    expect(await items(id)).toHaveLength(3);
+  });
 });
