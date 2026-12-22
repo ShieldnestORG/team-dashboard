@@ -229,11 +229,14 @@ describe("the owner hears about every sale and every failed delivery (SS-6)", ()
   });
 
   it("says so when the report cannot be made", async () => {
-    mocks.runAudit.mockRejectedValue(new Error("crawler down"));
+    mocks.runAudit.mockRejectedValue(
+      new Error("Failed query: insert ... params: secret@other.test", { cause: { code: "23505" } }),
+    );
     await pendingRow("cs_throws");
     await deliver("cs_throws");
     const body = await failureBody();
-    expect(body).toContain("crawler down");
+    expect(body).toContain("23505");
+    expect(body).not.toContain("secret@other.test");
     expect(body).toContain("cs_throws");
   });
 

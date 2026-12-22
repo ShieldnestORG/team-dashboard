@@ -103,6 +103,9 @@ describe("the owner hears about a digest that did not arrive (WT-2)", () => {
       await testDb.db.execute("ALTER TABLE watchtower_results_away RENAME TO watchtower_results");
     }
     expect(alerts()).toHaveLength(1);
+    // The database's code, never its message or the query values.
+    expect(alerts()[0]![2]).toContain("42P01");
+    expect(alerts()[0]![2]).not.toContain("watchtower_results");
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

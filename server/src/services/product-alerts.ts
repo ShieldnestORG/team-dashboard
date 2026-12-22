@@ -10,6 +10,19 @@ export type ProductAlertType =
   | "creditscore_fulfilment_failed"
   | "watchtower_run_failed";
 
+/**
+ * The only part of an error an alert may carry: the database code, else the
+ * error's name. A message can hold query values (addresses, keys); it goes to
+ * the log, never into mail.
+ */
+export function safeErrorCode(err: unknown): string {
+  const e = err as { name?: unknown; code?: unknown; cause?: { code?: unknown } } | null | undefined;
+  for (const value of [e?.cause?.code, e?.code, e?.name]) {
+    if (typeof value === "string" && /^[A-Za-z0-9_]{1,40}$/.test(value)) return value;
+  }
+  return "Error";
+}
+
 /** Fire-and-forget: an alert must never fail or delay the work it reports on. */
 export function sendProductAlert(
   type: ProductAlertType,

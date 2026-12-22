@@ -22,7 +22,7 @@ import {
   sendWatchtowerDigest,
   type WatchtowerWeeklyDigestData,
 } from "./watchtower-email-callback.js";
-import { sendProductAlert } from "./product-alerts.js";
+import { safeErrorCode, sendProductAlert } from "./product-alerts.js";
 import { logger } from "../middleware/logger.js";
 
 const WEEKLY_SCHEDULE = "0 9 * * 1"; // Monday 09:00 UTC
@@ -162,7 +162,7 @@ export async function runWeeklyWatchtowerJobs(
           { err, subscriptionId: sub.id, brand: sub.brandName },
           "watchtower: subscription run failed",
         );
-        alertNotDelivered(sub, `The weekly run failed: ${(err as Error).message}`);
+        alertNotDelivered(sub, `The weekly run failed (${safeErrorCode(err)}; see server logs).`);
       }
     }
   });
@@ -277,7 +277,7 @@ export function startWatchtowerCron(db: Db): void {
           "watchtower_run_failed",
           "cycle",
           "Watchtower weekly cycle failed",
-          `No digest is guaranteed to have gone out this week: ${(err as Error).message}`,
+          `No digest is guaranteed to have gone out this week (${safeErrorCode(err)}; see server logs).`,
         );
         throw err;
       }

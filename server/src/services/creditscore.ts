@@ -10,7 +10,7 @@ import { logger } from "../middleware/logger.js";
 import { runAudit, type AuditResult } from "../routes/audit.js";
 import { sendCreditscoreEmail } from "./creditscore-email-callback.js";
 import { linkStripeCustomerToAccount } from "./customer-account-linker.js";
-import { sendProductAlert } from "./product-alerts.js";
+import { safeErrorCode, sendProductAlert } from "./product-alerts.js";
 import {
   invoiceSubscriptionId,
   invoiceSubscriptionPeriod,
@@ -544,7 +544,7 @@ export function creditscoreService(db: Db) {
       }
     } catch (err) {
       logger.error({ err, subId: sub.id }, "creditscore: initial audit after checkout failed");
-      alertFulfilmentFailed(sale, `the report could not be made: ${(err as Error).message}`);
+      alertFulfilmentFailed(sale, `the report could not be made (${safeErrorCode(err)}; see server logs)`);
     }
   }
 
