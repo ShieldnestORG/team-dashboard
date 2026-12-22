@@ -46,6 +46,10 @@ Two design decisions deliberately trade fidelity for shipping speed; both are fl
 - **Hard ceiling 50.** Enforced in `services/watchtower-monitor.ts` (`HARD_PROMPT_CEILING`). Per `CLAUDE.md` cost protection — a runaway prompt list at 50 × 5 engines = 250 LLM calls per subscription per run; at the math below that's still under $0.05/run, but we want the budget brake to be deliberate.
 - **Checkout size limit (2026-12-13).** The paid checkout carries the prompts to the webhook as JSON in one Stripe metadata value (Stripe caps a value at 500 characters). `POST /api/watchtower/checkout` refuses with a 400 when that JSON is longer than 490 characters (`PROMPTS_METADATA_MAX`, roughly 8 short prompts); the signup form shows the message. Until then the route cut the JSON at 490 characters, the cut JSON failed to parse, and the webhook created the subscription with zero prompts and no error. More prompts can be added after subscribing (`PATCH /api/watchtower/subscriptions/:id/prompts`). Competitors typed on the paid form are still not read by the checkout route.
 
+## Checkout rules (`POST /api/watchtower/checkout`)
+
+- `returnUrl` (optional, legacy) is honoured only when it is an `https` address on `coherencedaddy.com` or a subdomain of it; anything else is ignored and the default addresses are used (2026-12-22).
+
 ## Cost per run (default 25 prompts × 5 engines = 125 calls)
 
 Order-of-magnitude estimates at v1 model choices and ~600 max output tokens. Treat as ceiling — most prompts return less.

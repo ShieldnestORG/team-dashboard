@@ -117,6 +117,20 @@ function asPrompts(v: unknown): string[] | null {
   return cleaned;
 }
 
+// The caller's returnUrl becomes Stripe's success address, so only our own https
+// hosts are honoured. The parsed address is returned: Stripe gets exactly what
+// was checked, not the caller's spelling of it.
+function ownReturnUrl(raw: string): string {
+  try {
+    const u = new URL(raw);
+    const host = u.hostname;
+    const ours = host === "coherencedaddy.com" || host.endsWith(".coherencedaddy.com");
+    return u.protocol === "https:" && ours ? u.href : "";
+  } catch {
+    return "";
+  }
+}
+
 export function watchtowerCheckoutRoutes(db: Db): Router {
   const router = Router();
   // db is reserved for future per-checkout side effects (e.g. dedup lookups).
@@ -127,7 +141,7 @@ export function watchtowerCheckoutRoutes(db: Db): Router {
     const brandName = asString(body.brandName);
     const domain = asString(body.domain);
     const email = asString(body.email).toLowerCase();
-    const returnUrl = asString(body.returnUrl);
+    const returnUrl = ownReturnUrl(asString(body.returnUrl));
     const groundTruth = asString(body.groundTruth);
     const prompts = asPrompts(body.prompts);
 
@@ -179,7 +193,7 @@ export function watchtowerCheckoutRoutes(db: Db): Router {
     // contextual upsell shelf surfaces companion products. Cancel → back
     // to the storefront signup page so a bounced checkout doesn't dump
     // the visitor into a logged-out portal. Caller can override either
-    // via the body's returnUrl (legacy) or the env vars; we keep the
+    // via the body's returnUrl (legacy; coherencedaddy.com https only) or the env vars; we keep the
     // legacy single-URL knob for backwards compat (used as a unified base
     // when explicitly set).
     const successBase =
