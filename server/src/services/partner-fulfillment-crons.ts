@@ -12,6 +12,7 @@ import { contentService } from "./content.js";
 import { sendTransactional } from "./email-templates.js";
 import { sendAlert, type AlertType } from "./alerting.js";
 import { partnerActivity } from "./partner-reports.js";
+import { trackPartnerMention } from "./partner-content.js";
 import { logger } from "../middleware/logger.js";
 
 const COMPANY_ID =
@@ -109,10 +110,11 @@ async function generatePartnerMentions(db: Db): Promise<void> {
         await svc.generate({
           personalityId: item.personality,
           contentType: item.contentType,
-          topic: `${partner.name} — ${partner.industry} partner spotlight`,
+          topic: `${partner.name} — ${partner.industry === "Unknown" ? "" : `${partner.industry} `}partner spotlight`,
           companyId: COMPANY_ID,
           partnerId: partner.id,
         });
+        await trackPartnerMention(db, partner.slug);
       } catch (err) {
         logger.error(
           { err, partnerId: partner.id, personality: item.personality },

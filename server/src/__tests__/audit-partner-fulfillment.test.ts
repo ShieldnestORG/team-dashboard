@@ -32,6 +32,10 @@ vi.mock("../services/cron-registry.js", () => ({
 }));
 
 // eslint-disable-next-line import/first
+import { startDirectoryCrons } from "../services/directory-crons.js";
+// eslint-disable-next-line import/first
+import { contentService } from "../services/content.js";
+// eslint-disable-next-line import/first
 import { startPartnerFulfillmentCrons, TIER_CONTENT_PLAN, TIER_QUOTA } from "../services/partner-fulfillment-crons.js";
 
 const COMPANY_ID = process.env.TEAM_DASHBOARD_COMPANY_ID || "8365d8c2-ea73-4c04-af78-a7db3ee7ecd4";
@@ -75,6 +79,7 @@ describeDb("partner fulfillment crons (real SQL, stubbed LLM and mailer)", () =>
     ({ db, cleanup } = await startRealTestDb("audit-partner-fulfillment-"));
     await db.insert(companies).values({ id: COMPANY_ID, name: "CD", issuePrefix: "CDF" });
     startPartnerFulfillmentCrons(db as never);
+    startDirectoryCrons(db as never);
   }, 180_000);
 
   afterAll(async () => {
@@ -131,5 +136,71 @@ describeDb("partner fulfillment crons (real SQL, stubbed LLM and mailer)", () =>
     await run("partner:mentions:generate");
     const rows = await db.execute(sql`SELECT 1 FROM content_items WHERE content_type <> 'strategy_doc'`);
     expect(rows).toHaveLength(20);
+  });
+
+  describe("mentions are written about that business", () => {
+    const prompts = () => mocks.llm.mock.calls.map((c) => c[0] as string);
+    const contents = async (partnerId: string) =>
+      (await db.execute(sql`
+        SELECT id, content_type, content, partner_id FROM content_items WHERE partner_id = ${partnerId}::uuid
+      `)) as unknown as Array<{ id: string; content_type: string; content: string; partner_id: string }>;
+    async function described(slug: string, website: string | null) {
+      const id = await partner(slug, { tier: "proof" });
+      await db.execute(sql`
+        UPDATE partner_companies SET description = 'Sourdough baked daily', location = 'Ashland, Oregon',
+          services = '["bread","catering"]'::jsonb, website = ${website} WHERE id = ${id}::uuid`);
+      return id;
+    }
+
+    it("puts the profile in the prompt and the tracked link in the text, and counts the mention", async () => {
+      const id = await described("loaf", "https://loaf.test");
+      // The model forgets the link in one piece and mangles it in the other.
+      mocks.llm.mockImplementation(async (prompt: string) => ({
+        text: prompt.includes("blog post") ? "Visit coherencedaddy.com/go/loaf today." : "Good bread.",
+        provider: "ollama",
+        model: "stub",
+      }));
+      await run("partner:mentions:generate");
+      for (const prompt of prompts()) {
+        for (const fact of ["LOAF", "Sourdough baked daily", "Ashland, Oregon", "bread, catering"]) {
+          expect(prompt).toContain(fact);
+        }
+        expect(prompt).not.toMatch(/txEcosystem|tokns|Topic:/);
+      }
+      const made = await contents(id);
+      const link = (src: string) => `https://coherencedaddy.com/go/loaf?src=${src}`;
+      expect(made.find((m) => m.content_type === "blog_post")!.content).toBe(`Visit ${link("blog")} today.`);
+      expect(made.find((m) => m.content_type === "discord")!.content).toBe(`Good bread.\n${link("discord")}`);
+      const [row] = (await db.execute(
+        sql`SELECT content_mentions FROM partner_companies WHERE id = ${id}::uuid`,
+      )) as unknown as Array<{ content_mentions: number }>;
+      expect(row.content_mentions).toBe(2);
+
+      // Regenerating a draft keeps it about the partner.
+      mocks.llm.mockClear();
+      await contentService(db as never).regenerateContent(made[0].id);
+      expect(prompts()[0]).toContain("Sourdough baked daily");
+    });
+
+    it("adds no tracked link for a partner with no website", async () => {
+      const id = await described("nosite", null);
+      await run("partner:mentions:generate");
+      for (const item of await contents(id)) expect(item.content).not.toContain("/go/");
+    });
+
+    it("gives a directory mention the company's description and website", async () => {
+      await db.execute(sql`
+        INSERT INTO intel_companies (slug, name, category, directory, description, website)
+        VALUES ('orbit', 'Orbit Labs', 'l1', 'crypto', 'Satellite data feeds', 'https://orbit.test')`);
+      await db.execute(sql`
+        INSERT INTO directory_listings (company_id, tier, status, monthly_price_cents)
+        SELECT id, 'verified', 'active', 49900 FROM intel_companies WHERE slug = 'orbit'`);
+      await run("directory:mentions:generate");
+      expect(prompts().length).toBeGreaterThan(0);
+      for (const prompt of prompts()) {
+        expect(prompt).toContain("Satellite data feeds");
+        expect(prompt).toContain("https://orbit.test");
+      }
+    });
   });
 });

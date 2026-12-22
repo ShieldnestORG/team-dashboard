@@ -147,6 +147,16 @@ No person reviews it first. No contact email, a failed generation or an undelive
 
 ---
 
+## What a mention is written from (2026-12-22)
+
+A partner mention uses a neutral brief, not the writer personas' prompts: name, description, location, services,
+industry, website (`partnerBrief`, `services/partner-content.ts`). No intel context, house CTA or other partners. A
+partner with a website gets `https://coherencedaddy.com/go/<slug>?src=<channel>` in the text, put there by code.
+Directory mentions use the company's name, description and website. Before this the model got only name and industry.
+A self-serve partner has no description unless onboarding ran (public sign-up does not run it).
+
+---
+
 ## Fulfillment Deliverable Matrix
 
 ```
