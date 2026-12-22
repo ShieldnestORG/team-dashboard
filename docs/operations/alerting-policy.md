@@ -14,8 +14,16 @@ failures + host egress alerts = multiple emails/day).
 | Severity | Types | Behavior |
 |---|---|---|
 | **critical** | `service_down`, `service_recovered`, `health_down`, `disk_warning`, `memory_warning`, `cron_breaker`, `weekly_recap`, `blog_publish_failing`, and all other non-routine types | Emailed immediately (Brevo-first, Proton SMTP fallback) **and** persisted to `alert_events` |
-| **routine** | `cron_stale`, `eval_failed` | Persisted to `alert_events` only — surfaces in the Sunday recap |
+| **routine** | `cron_stale`, `eval_failed`, `customer_email_sent` | Persisted to `alert_events` only — surfaces in the Sunday recap |
 
+- Since 2026-12-22 (product audit) paid-product events have their own critical types, each sent
+  with a per-subject `cooldownKey`: `partner_sale`, `directory_listing_sale`,
+  `partner_fulfillment_failed`, `intel_key_email_failed`, `partner_metrics_report` (the monthly
+  owner summary; it used `service_down` before and shared its cooldown with real outages).
+  An alert body carries fixed words, an id and a short error class, never raw error text.
+- `customer_email_sent` (routine) replaces the owner BCC on customer mail that carries a key,
+  token or private link: it records the template and recipient only. *(Until 2026-12-22 every
+  transactional mail was BCC'd to `ALERT_EMAIL_TO`, secrets included.)*
 - The routine set lives in `ROUTINE_TYPES` in `alerting.ts`. Keep it small: it exists to
   stop inbox noise, not to hide outages.
 - The 1h per-type cooldown applies to both severities (bounds `alert_events` rows too).
