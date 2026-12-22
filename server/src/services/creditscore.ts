@@ -143,11 +143,11 @@ export function creditscoreService(db: Db) {
     const successUrl =
       args.successUrl ||
       process.env.CREDITSCORE_SUCCESS_URL ||
-      "https://freetools.coherencedaddy.com/creditscore-home?checkout=success&session_id={CHECKOUT_SESSION_ID}";
+      "https://creditscore.coherencedaddy.com/creditscore-home/success?session_id={CHECKOUT_SESSION_ID}";
     const cancelUrl =
       args.cancelUrl ||
       process.env.CREDITSCORE_CANCEL_URL ||
-      "https://freetools.coherencedaddy.com/creditscore-home?checkout=canceled";
+      "https://creditscore.coherencedaddy.com/";
 
     const mode = plan.billingInterval === "one_time" ? "payment" : "subscription";
 

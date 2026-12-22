@@ -63,7 +63,7 @@ Public. Storefront (`coherencedaddy-landing`) proxies this from `freetools.coher
 - `400` — `tier` or `url` missing / invalid URL
 - `501` — plan has no Stripe price configured (shouldn't happen in prod)
 
-Redirect URLs resolve from env (`CREDITSCORE_SUCCESS_URL` / `CREDITSCORE_CANCEL_URL`) with a `freetools.coherencedaddy.com` fallback.
+Redirect URLs resolve from env (`CREDITSCORE_SUCCESS_URL` / `CREDITSCORE_CANCEL_URL`), else `https://creditscore.coherencedaddy.com/creditscore-home/success?session_id={CHECKOUT_SESSION_ID}` and `https://creditscore.coherencedaddy.com/` (every tier; until 2026-12-22 the fallback was a `freetools.coherencedaddy.com` address that ends in a 404). A set env var overrides the default, so a stale one must be changed or removed on the server.
 
 ---
 

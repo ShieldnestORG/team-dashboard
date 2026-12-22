@@ -256,3 +256,16 @@ describe("the owner hears about every sale and every failed delivery (SS-6)", ()
     expect(await failureBody()).toContain("cs_orphan");
   });
 });
+
+describe("where Stripe returns the buyer (SS-4)", () => {
+  it("defaults to the live success page and product page when no env is set", async () => {
+    delete process.env.CREDITSCORE_SUCCESS_URL;
+    delete process.env.CREDITSCORE_CANCEL_URL;
+    await creditscoreService(testDb.db).createCheckout({ tier: "report_onetime", url: "https://acme.test" });
+    expect((mocks.stripeRequest.mock.calls[0] as unknown[])[2]).toMatchObject({
+      success_url:
+        "https://creditscore.coherencedaddy.com/creditscore-home/success?session_id={CHECKOUT_SESSION_ID}",
+      cancel_url: "https://creditscore.coherencedaddy.com/",
+    });
+  });
+});
