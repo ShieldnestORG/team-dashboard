@@ -36,6 +36,7 @@ import { logAdminAccess } from "../middleware/log-admin-access.js";
 import { authRateLimit } from "../middleware/global-rate-limit.js";
 import { logger } from "../middleware/logger.js";
 import { sendTransactional } from "../services/email-templates.js";
+import { sendAlert, type AlertType } from "../services/alerting.js";
 
 // Phase 3 — attribution-type-aware commission rate.
 // led_cd_finalized pays a 25% bonus over the default rate; cd_direct pays 0
@@ -441,6 +442,17 @@ async function handlePartnerStripeEvent(
           isPaying: true,
           convertedAt: sql`now()`,
           updatedAt: sql`now()`,
+          // The partners site lists featured partners only, so paying lists the
+          // partner, after the current last one. SQL reads the row as it was:
+          // a redelivered event (same subscription) leaves the owner's later
+          // choice alone.
+          featured: sql`CASE WHEN ${partnerCompanies.stripeSubscriptionId} = ${session.subscription ?? null}
+            THEN ${partnerCompanies.featured} ELSE true END`,
+          featuredOrder: sql`CASE WHEN ${partnerCompanies.featured}
+              OR ${partnerCompanies.stripeSubscriptionId} = ${session.subscription ?? null}
+            THEN ${partnerCompanies.featuredOrder}
+            ELSE (SELECT COALESCE(MAX(f.featured_order), 0) + 1 FROM ${partnerCompanies} f
+                  WHERE f.company_id = ${partnerCompanies.companyId}) END`,
         })
         .where(eq(partnerCompanies.slug, partnerSlug));
 
@@ -464,6 +476,29 @@ async function handlePartnerStripeEvent(
             partnerDashboardUrl: dashUrl,
             partnerToken: partner.dashboardToken ?? undefined,
           });
+        }
+
+        if (partner) {
+          await sendAlert(
+            "partner_sale" as AlertType,
+            `New paying partner: ${partner.name} (${partner.tier})`,
+            [
+              `Partner: ${partner.name} (${partnerSlug})`,
+              `Tier: ${partner.tier}`,
+              `Contact: ${partner.contactName ?? "(no name)"} <${partner.contactEmail ?? "no email"}>`,
+              `Website: ${partner.website ?? "none (the tracked /go link will not work until one is set)"}`,
+              "",
+              "The partner is now listed on the partners site. Review the listing and unfeature it on the partner's CRM tab if it should not be there.",
+            ].join("\n"),
+            { cooldownKey: `partner_sale:${partnerSlug}` },
+          );
+        } else {
+          await sendAlert(
+            "partner_fulfillment_failed" as AlertType,
+            `Partner payment with no partner row: ${partnerSlug}`,
+            `Checkout session ${session.id} was paid for partner slug "${partnerSlug}", which does not exist. Nothing was activated.`,
+            { cooldownKey: `partner_fulfillment_failed:${partnerSlug}` },
+          );
         }
       }
 

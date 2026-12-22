@@ -26,7 +26,10 @@ checkout lands on the same `/partner-dashboard/{slug}?token=…` page (it used t
 and it refuses a tier other than proof, performance or premium instead of billing it as Proof.
 
 The admin partner page's CRM tab has a **Public listing** card for `featured`, `featuredOrder`, `tagline` and `logoUrl`
-(saved through `PUT /api/partners/:slug`). Paying never sets `featured`; someone sets it here. The card sends only the
+(saved through `PUT /api/partners/:slug`). Since 2026-12-22 (audit PDS-07) a first payment sets `featured=true` with
+`featuredOrder` = current highest + 1 (a partner already featured keeps its order; a redelivered event for the same
+subscription changes neither), and sends the owner a `partner_sale` alert to review the listing. Until then paying never
+set `featured`, so a paying partner was not on the partners site. The card sends only the
 fields the person changed and refills the others when the partner row changes (onboarding writes `tagline` in the
 background). `featuredOrder` is an `integer` column: the PUT refuses values outside its range with a 400.
 
