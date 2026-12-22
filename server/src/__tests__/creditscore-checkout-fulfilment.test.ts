@@ -194,3 +194,65 @@ describe("the buyer's address reaches the row and the report (SS-1)", () => {
     expect((await sentTo()).to).toBe("buyer@acme.test");
   });
 });
+
+describe("the owner hears about every sale and every failed delivery (SS-6)", () => {
+  type AlertCall = [string, string, string, { cooldownKey: string }];
+  const alerts = () => mocks.sendAlert.mock.calls as unknown as AlertCall[];
+  const ofType = (type: string) => alerts().filter((c) => c[0] === type);
+
+  async function failureBody() {
+    await vi.waitFor(() => expect(ofType("creditscore_fulfilment_failed")).toHaveLength(1), { timeout: 5_000 });
+    return ofType("creditscore_fulfilment_failed")[0]![2];
+  }
+
+  it("sends one sale alert with tier, domain, buyer and session, and no failure alert", async () => {
+    await pendingRow("cs_sale");
+    await deliver("cs_sale");
+    await vi.waitFor(() => expect(mocks.sendEmail).toHaveBeenCalled(), { timeout: 5_000 });
+    await deliver("cs_sale");
+    await settle();
+    expect(ofType("creditscore_sale")).toHaveLength(1);
+    const [, subject, body, opts] = ofType("creditscore_sale")[0]!;
+    expect(subject).toContain("acme.test");
+    for (const text of ["report", "acme.test", "buyer@acme.test", "cs_sale"]) expect(body).toContain(text);
+    expect(body).not.toContain("pi_1");
+    expect(opts.cooldownKey).toBe("creditscore_sale:cs_sale");
+    expect(ofType("creditscore_fulfilment_failed")).toHaveLength(0);
+  });
+
+  it("says so when the report comes out degraded", async () => {
+    auditSucceeds("");
+    await pendingRow("cs_degraded");
+    await deliver("cs_degraded");
+    expect(await failureBody()).toContain("degraded");
+    expect(mocks.sendEmail).not.toHaveBeenCalled();
+  });
+
+  it("says so when the report cannot be made", async () => {
+    mocks.runAudit.mockRejectedValue(new Error("crawler down"));
+    await pendingRow("cs_throws");
+    await deliver("cs_throws");
+    const body = await failureBody();
+    expect(body).toContain("crawler down");
+    expect(body).toContain("cs_throws");
+  });
+
+  it("says so when the report email is not confirmed sent", async () => {
+    mocks.sendEmail.mockResolvedValueOnce(null);
+    await pendingRow("cs_unsent");
+    await deliver("cs_unsent");
+    expect(await failureBody()).toContain("not confirmed");
+  });
+
+  it("says so when Stripe gave no address at all", async () => {
+    await pendingRow("cs_anon");
+    await deliver("cs_anon", { customer_details: null });
+    expect(await failureBody()).toContain("no buyer email");
+    expect(mocks.sendEmail).not.toHaveBeenCalled();
+  });
+
+  it("says so when a paid session has no subscription row", async () => {
+    await deliver("cs_orphan");
+    expect(await failureBody()).toContain("cs_orphan");
+  });
+});

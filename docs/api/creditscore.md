@@ -83,6 +83,8 @@ Handles five event types. The Stripe endpoint must also be subscribed to `checko
 | `customer.subscription.updated` | Map Stripe status → `active | past_due | canceled`, update period |
 | `customer.subscription.deleted` | `status=canceled`, `canceled_at=now()` |
 
+Owner alerts (immediate email, `services/product-alerts.ts`): `creditscore_sale` once per activated checkout (tier, domain, buyer email, session id), and `creditscore_fulfilment_failed` when a paid checkout ends without the buyer being mailed (no matching row, no url, audit failed or degraded, no address, or the storefront did not confirm the email). Scheduled rescans (`creditscore:scan`) do not alert.
+
 Returns `{ received: true, handled: true, type }` on success; `400` on invalid signature; `500` `{ "error": "Webhook handler failed" }` on handler error (the detail is logged, not returned).
 
 ---

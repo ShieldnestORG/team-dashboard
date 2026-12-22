@@ -10,6 +10,7 @@ import { logger } from "../middleware/logger.js";
 import { runAudit, type AuditResult } from "../routes/audit.js";
 import { sendCreditscoreEmail } from "./creditscore-email-callback.js";
 import { linkStripeCustomerToAccount } from "./customer-account-linker.js";
+import { sendProductAlert } from "./product-alerts.js";
 import {
   invoiceSubscriptionId,
   invoiceSubscriptionPeriod,
@@ -439,47 +440,111 @@ export function creditscoreService(db: Db) {
       .where(stillPending)
       .returning();
 
-    // Kick off the initial audit for the purchased domain and send the
-    // tier-appropriate welcome email. Fire-and-forget — errors are logged
-    // but do not fail the webhook.
-    if (sub && meta.url) {
-      void generateReport(meta.url, {
+    if (!sub) {
+      const existing = await db
+        .select({ id: creditscoreSubscriptions.id })
+        .from(creditscoreSubscriptions)
+        .where(eq(creditscoreSubscriptions.stripeCheckoutSessionId, session.id))
+        .limit(1);
+      // A row that already left "pending" is a redelivery. No row at all means
+      // someone paid and there is nothing to deliver to.
+      if (!existing[0]) {
+        alertFulfilmentFailed(
+          { tier: meta.tier, domain: meta.domain, email: buyerEmail, sessionId: session.id },
+          "payment received but no subscription row matches this checkout session",
+        );
+      }
+      return;
+    }
+
+    const sale = { tier: sub.tier, domain: sub.domain, email: sub.email, sessionId: session.id };
+    sendProductAlert(
+      "creditscore_sale",
+      session.id,
+      `Site Score sale: ${sub.tier} for ${sub.domain}`,
+      saleLines(sale),
+    );
+
+    if (!meta.url) {
+      alertFulfilmentFailed(sale, "the checkout session carries no site url; no report was made");
+      return;
+    }
+    // Fire-and-forget: the webhook answers Stripe without waiting for the audit.
+    void deliverFirstReport(sub, meta.url, sale);
+  }
+
+  interface Sale {
+    tier?: string | null;
+    domain?: string | null;
+    email?: string | null;
+    sessionId: string;
+  }
+
+  function saleLines(sale: Sale): string {
+    return [
+      `Tier: ${sale.tier ?? "unknown"}`,
+      `Domain: ${sale.domain ?? "unknown"}`,
+      `Buyer email: ${sale.email || "none"}`,
+      `Stripe checkout session: ${sale.sessionId}`,
+    ].join("\n");
+  }
+
+  function alertFulfilmentFailed(sale: Sale, why: string): void {
+    sendProductAlert(
+      "creditscore_fulfilment_failed",
+      sale.sessionId,
+      `Site Score paid but not delivered: ${sale.domain ?? sale.sessionId}`,
+      `${why}\n\n${saleLines(sale)}`,
+    );
+  }
+
+  // The initial audit for the purchased domain and the tier-appropriate welcome
+  // email. Every way this can end without the buyer getting mail alerts the owner.
+  async function deliverFirstReport(
+    sub: typeof creditscoreSubscriptions.$inferSelect,
+    url: string,
+    sale: Sale,
+  ): Promise<void> {
+    try {
+      const { result } = await generateReport(url, {
         subscriptionId: sub.id,
         email: sub.email ?? undefined,
-      })
-        .then(({ result }) => {
-          if (!sub.email || !result) return;
-          if (isDegradedAuditResult(result)) {
-            logger.warn(
-              { subId: sub.id },
-              "creditscore: skipping welcome email — initial report was degraded; will retry on next scheduled scan",
-            );
-            return;
-          }
-          const kind =
-            sub.tier === "report"
-              ? "one_time_report"
-              : sub.tier === "pro"
-                ? "welcome_pro"
-                : sub.tier === "growth"
-                  ? "welcome_growth"
-                  : "welcome_starter";
-          void sendCreditscoreEmail({
-            kind,
-            to: sub.email,
-            data: {
-              url: result.url,
-              score: result.score,
-              breakdown: result.breakdown,
-              competitors: result.competitors,
-              recommendations: result.recommendations,
-              scanFrequency: sub.tier === "pro" ? "weekly" : "monthly",
-            },
-          });
-        })
-        .catch((err) => {
-          logger.error({ err, subId: sub.id }, "creditscore: initial audit after checkout failed");
-        });
+      });
+      if (!result) return alertFulfilmentFailed(sale, "the audit returned no result");
+      if (isDegradedAuditResult(result)) {
+        logger.warn({ subId: sub.id }, "creditscore: skipping welcome email — initial report was degraded");
+        return alertFulfilmentFailed(
+          sale,
+          "the first report came out degraded (the crawler got little or no content), so no email was sent. A one-time report is never retried.",
+        );
+      }
+      if (!sub.email) return alertFulfilmentFailed(sale, "no buyer email on the session, so the report was not sent");
+      const kind =
+        sub.tier === "report"
+          ? "one_time_report"
+          : sub.tier === "pro"
+            ? "welcome_pro"
+            : sub.tier === "growth"
+              ? "welcome_growth"
+              : "welcome_starter";
+      const messageId = await sendCreditscoreEmail({
+        kind,
+        to: sub.email,
+        data: {
+          url: result.url,
+          score: result.score,
+          breakdown: result.breakdown,
+          competitors: result.competitors,
+          recommendations: result.recommendations,
+          scanFrequency: sub.tier === "pro" ? "weekly" : "monthly",
+        },
+      });
+      if (!messageId) {
+        alertFulfilmentFailed(sale, "the report email was not confirmed as sent by the storefront (see server logs)");
+      }
+    } catch (err) {
+      logger.error({ err, subId: sub.id }, "creditscore: initial audit after checkout failed");
+      alertFulfilmentFailed(sale, `the report could not be made: ${(err as Error).message}`);
     }
   }
 
