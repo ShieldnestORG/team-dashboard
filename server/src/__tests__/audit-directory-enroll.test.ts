@@ -9,6 +9,7 @@ import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { useLocalServer } from "./helpers/supertest-server.js";
 import { realDbAvailable, startRealTestDb } from "./helpers/real-test-db.js";
+import { authRateLimit } from "../middleware/global-rate-limit.js";
 
 const mocks = vi.hoisted(() => ({
   stripeRequest: vi.fn(),
@@ -26,6 +27,10 @@ vi.mock("../services/alerting.js", () => ({ sendAlert: mocks.alert }));
 
 // eslint-disable-next-line import/first
 import { directoryListingsRoutes, directoryListingsWebhookRoutes } from "../routes/directory-listings.js";
+// eslint-disable-next-line import/first
+import { intelRoutes } from "../routes/intel.js";
+// eslint-disable-next-line import/first
+import { directoryListingsService } from "../services/directory-listings.js";
 
 const describeDb = realDbAvailable ? describe : describe.skip;
 const local = useLocalServer();
@@ -51,6 +56,7 @@ describeDb("public directory enroll (real SQL)", () => {
       }),
     );
     app.use("/dir", directoryListingsRoutes(db as never));
+    app.use("/intel", intelRoutes(db as never));
     app.use("/stripe", directoryListingsWebhookRoutes(db as never));
   }, 180_000);
 
@@ -64,6 +70,7 @@ describeDb("public directory enroll (real SQL)", () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    authRateLimit.resetKey("127.0.0.1");
     mocks.stripeRequest.mockImplementation(async (method: string) => {
       if (method === "POST") return { id: `cs_test_${++session}`, url: `https://checkout.stripe.test/${session}` };
       return { id: "sub_x" };
@@ -158,5 +165,72 @@ describeDb("public directory enroll (real SQL)", () => {
       sql`SELECT contact_email, contact_name FROM directory_listings WHERE stripe_checkout_session_id = 'cs_old'`,
     );
     expect(listing).toEqual({ contact_email: "paid@initech.test", contact_name: "Pat Payer" });
+  });
+
+  it("never puts the buyer's name on a public company page", async () => {
+    await company("vandelay");
+    for (const companySlug of ["vandelay", "zed-unknown"]) {
+      await enroll({ companySlug, email: "z@y.test", contactName: "Zed Buyername" });
+    }
+    const list = await request(local.via(app)).get("/intel/companies?limit=500");
+    expect(list.status).toBe(200);
+    expect(JSON.stringify(list.body)).toContain("VANDELAY");
+    expect(JSON.stringify(list.body)).not.toContain("Zed Buyername");
+    for (const slug of ["vandelay", "zed-unknown"]) {
+      const detail = await request(local.via(app)).get(`/intel/company/${slug}`);
+      expect(JSON.stringify(detail.body)).not.toContain("Zed Buyername");
+    }
+  });
+
+  it("cleans the typed name and refuses an address that is not one", async () => {
+    await company("umbrella");
+    for (const email of ["a@b.test\r\nBcc: x@evil.test", "a b@c.test", "<a@b.test>", "a@b", `${"a".repeat(64)}@${"b.".repeat(100)}test`]) {
+      expect((await enroll({ companySlug: "umbrella", email })).status).toBe(400);
+    }
+    const res = await enroll({
+      companySlug: "umbrella",
+      email: "  ok@umbrella.test \n",
+      contactName: `Eve\r\nTier: Boosted\u0007 ${"x".repeat(300)}`,
+    });
+    expect(res.status).toBe(200);
+    const [row] = await rows<{ contact_email: string; contact_name: string }>(
+      sql`SELECT contact_email, contact_name FROM directory_listings WHERE id = ${res.body.sessionId}`,
+    );
+    expect(row.contact_email).toBe("ok@umbrella.test");
+    expect(row.contact_name.startsWith("Eve Tier: Boosted x")).toBe(true);
+    expect(row.contact_name.length).toBeLessThanOrEqual(120);
+  });
+
+  it("names the listing and labels typed details apart from Stripe's in the owner alert", async () => {
+    await company("hooli");
+    const res = await enroll({ companySlug: "hooli", email: "typed@hooli.test", contactName: "Typed Name" });
+    await paid(`cs_test_${session}`, { customer_details: { name: "Card\nHolder", email: "typed@hooli.test" } });
+    const [, subject, body] = mocks.alert.mock.calls[0] as unknown as [string, string, string];
+    expect(subject).toContain(`#${res.body.sessionId}`);
+    expect(body).toContain("Buyer (self-reported, unverified): Typed Name <typed@hooli.test>");
+    expect(body).toContain("Stripe customer name: Card Holder");
+    expect(body).toContain("Stripe customer id: cus_1");
+  });
+
+  it("refuses a second sign-up for a company with a paid listing, and admin still shows the paid row", async () => {
+    await company("pied");
+    const first = await enroll({ companySlug: "pied", email: "one@pied.test" });
+    // An unpaid checkout opened before the first one was paid.
+    await enroll({ companySlug: "pied", email: "two@pied.test" });
+    await paid(`cs_test_${session - 1}`);
+
+    const svc = directoryListingsService(db as never);
+    const { items } = await svc.listCompaniesWithListings({ search: "pied" });
+    expect(items[0].listing).toMatchObject({ id: first.body.sessionId, status: "active" });
+    expect((await svc.getStats()).active).toBeGreaterThanOrEqual(1);
+
+    for (const status of ["active", "past_due"]) {
+      await db.execute(sql`UPDATE directory_listings SET status = ${status} WHERE id = ${first.body.sessionId}`);
+      mocks.stripeRequest.mockClear();
+      const again = await enroll({ companySlug: "pied", email: "three@pied.test" });
+      expect(again.status).toBe(409);
+      expect(again.body.error).toContain("info@coherencedaddy.com");
+      expect(mocks.stripeRequest).not.toHaveBeenCalled();
+    }
   });
 });

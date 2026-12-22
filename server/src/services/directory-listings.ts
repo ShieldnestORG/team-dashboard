@@ -17,6 +17,7 @@ import {
 } from "./stripe-shapes.js";
 import { sendTransactional } from "./email-templates.js";
 import { sendAlert, type AlertType } from "./alerting.js";
+import { cleanLine } from "./public-signup-input.js";
 
 // ---------------------------------------------------------------------------
 // Listing tiers — prices are in cents/month. Stripe price IDs resolved via env.
@@ -141,7 +142,7 @@ export function directoryListingsService(db: Db) {
           id, company_id, tier, status, monthly_price_cents,
           current_period_end, last_outreach_at, started_at, checkout_url
         FROM directory_listings
-        ORDER BY company_id, created_at DESC
+        ORDER BY company_id, (status IN ('active', 'past_due')) DESC, created_at DESC
       )
       SELECT
         c.id, c.slug, c.name, c.category, c.directory,
@@ -189,7 +190,7 @@ export function directoryListingsService(db: Db) {
       WITH latest_listings AS (
         SELECT DISTINCT ON (company_id) id, company_id, status
         FROM directory_listings
-        ORDER BY company_id, created_at DESC
+        ORDER BY company_id, (status IN ('active', 'past_due')) DESC, created_at DESC
       )
       SELECT COUNT(*)::int AS total
       FROM intel_companies c
@@ -271,7 +272,7 @@ export function directoryListingsService(db: Db) {
       WITH latest_listings AS (
         SELECT DISTINCT ON (company_id) status, monthly_price_cents
         FROM directory_listings
-        ORDER BY company_id, created_at DESC
+        ORDER BY company_id, (status IN ('active', 'past_due')) DESC, created_at DESC
       )
       SELECT status, COUNT(*)::int AS cnt,
              SUM(CASE WHEN status = 'active' THEN monthly_price_cents ELSE 0 END)::int AS mrr
@@ -628,7 +629,7 @@ export function directoryListingsService(db: Db) {
           }
         }
         // The listing's own contact; a row without one (made before migration
-        // 0159) takes what Stripe collected. Never the public company row.
+        // 0160) takes what Stripe collected. Never the public company row.
         const contactEmail =
           listing.contactEmail ?? session.customer_details?.email ?? session.customer_email ?? null;
         const contactName = listing.contactName ?? session.customer_details?.name ?? null;
@@ -675,12 +676,14 @@ export function directoryListingsService(db: Db) {
           // soon as payment lands: a person has to check who bought it.
           await sendAlert(
             "directory_listing_sale" as AlertType,
-            `Paid directory listing: ${c?.name ?? `company ${listing.companyId}`} (${tierLabel})`,
+            `Paid directory listing #${listing.id}: ${c?.name ?? `company ${listing.companyId}`} (${tierLabel})`,
             [
               `Company: ${c?.name ?? "not found"} (${c?.slug ?? "?"})`,
               `Tier: ${tierLabel}`,
-              `Buyer: ${contactName ?? "(no name)"} <${contactEmail ?? "no email"}>`,
               `Listing id: ${listing.id}`,
+              `Buyer (self-reported, unverified): ${cleanLine(contactName) || "(no name)"} <${cleanLine(contactEmail, 254) || "no email"}>`,
+              `Stripe customer name: ${cleanLine(session.customer_details?.name) || "not sent"}`,
+              `Stripe customer id: ${session.customer ?? "none"}`,
               `Subscription: ${session.subscription ?? "none"}`,
               "",
               "Check that this buyer owns this company before the badge is trusted. If not, cancel the listing in the admin Directory Listings page.",

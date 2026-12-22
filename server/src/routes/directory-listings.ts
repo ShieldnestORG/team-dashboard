@@ -8,7 +8,7 @@
 
 import { Router } from "express";
 import type { Request, Response, NextFunction } from "express";
-import { and, eq, isNull, notInArray, sql } from "drizzle-orm";
+import { and, eq, isNull, notInArray, sql, inArray } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   affiliates,
@@ -16,6 +16,7 @@ import {
   intelCompanies,
   partnerCompanies,
   referralAttribution,
+  directoryListings,
 } from "@paperclipai/db";
 import {
   directoryListingsService,
@@ -34,6 +35,7 @@ import { decrementUnsentPayouts } from "../services/payout-adjust.js";
 import { recordClawback } from "../services/clawback.js";
 import { logAdminAccess } from "../middleware/log-admin-access.js";
 import { authRateLimit } from "../middleware/global-rate-limit.js";
+import { cleanEmail, cleanLine } from "../services/public-signup-input.js";
 import { logger } from "../middleware/logger.js";
 import { sendTransactional } from "../services/email-templates.js";
 import { sendAlert, type AlertType } from "../services/alerting.js";
@@ -272,17 +274,15 @@ export function directoryListingsRoutes(db: Db): Router {
       const companySlug = typeof req.body?.companySlug === "string"
         ? req.body.companySlug.trim().toLowerCase()
         : "";
-      const email = typeof req.body?.email === "string" ? req.body.email.trim() : "";
+      const email = cleanEmail(req.body?.email);
       const tier = req.body?.tier as ListingTierSlug;
-      const contactName = typeof req.body?.contactName === "string"
-        ? req.body.contactName.trim()
-        : "";
+      const contactName = cleanLine(req.body?.contactName);
 
       if (!companySlug) {
         res.status(400).json({ error: "companySlug is required" });
         return;
       }
-      if (!email || !email.includes("@")) {
+      if (!email) {
         res.status(400).json({ error: "Valid email is required" });
         return;
       }
@@ -302,6 +302,25 @@ export function directoryListingsRoutes(db: Db): Router {
         res.status(404).json({
           error:
             "We could not find that company in the directory. Email info@coherencedaddy.com and we will help you get listed.",
+        });
+        return;
+      }
+
+      // One paid listing per company: a second buyer would be charged for the
+      // same spot, and could be someone posing as the owner.
+      const [live] = await db
+        .select({ id: directoryListings.id })
+        .from(directoryListings)
+        .where(
+          and(
+            eq(directoryListings.companyId, company.id),
+            inArray(directoryListings.status, ["active", "past_due"]),
+          ),
+        )
+        .limit(1);
+      if (live) {
+        res.status(409).json({
+          error: "This company already has a paid listing. Email info@coherencedaddy.com to change it.",
         });
         return;
       }
@@ -409,6 +428,7 @@ async function handlePartnerStripeEvent(
         subscription?: string;
         invoice?: string;
         amount_total?: number;
+        customer_details?: { name?: string | null } | null;
         metadata?: Record<string, string>;
       };
       const partnerSlug = session.metadata?.partner_slug;
@@ -481,12 +501,15 @@ async function handlePartnerStripeEvent(
         if (partner) {
           await sendAlert(
             "partner_sale" as AlertType,
-            `New paying partner: ${partner.name} (${partner.tier})`,
+            `New paying partner: ${cleanLine(partner.name)} (${partner.tier})`,
             [
-              `Partner: ${partner.name} (${partnerSlug})`,
+              `Partner id: ${partner.id}`,
               `Tier: ${partner.tier}`,
-              `Contact: ${partner.contactName ?? "(no name)"} <${partner.contactEmail ?? "no email"}>`,
-              `Website: ${partner.website ?? "none (the tracked /go link will not work until one is set)"}`,
+              `Business (self-reported, unverified): ${cleanLine(partner.name)} (${partnerSlug})`,
+              `Contact (self-reported, unverified): ${cleanLine(partner.contactName) || "(no name)"} <${cleanLine(partner.contactEmail, 254) || "no email"}>`,
+              `Website (self-reported, unverified): ${cleanLine(partner.website, 254) || "none (the tracked /go link will not work until one is set)"}`,
+              `Stripe customer name: ${cleanLine(session.customer_details?.name) || "not sent"}`,
+              `Stripe customer id: ${session.customer ?? "none"}`,
               "",
               "The partner is now listed on the partners site. Review the listing and unfeature it on the partner's CRM tab if it should not be there.",
             ].join("\n"),

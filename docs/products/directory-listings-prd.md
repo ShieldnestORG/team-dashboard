@@ -85,12 +85,17 @@ directoryListingMentions
 - Only an existing company can be bought. An unknown slug answers **404** with a message to email
   info@coherencedaddy.com; no company entry is created.
 - Nothing is written to `intel_companies`, which the open `/api/intel` endpoints serve. The buyer's email and name are
-  stored on the listing row (`directory_listings.contact_email` / `contact_name`, migration 0159). The welcome mail
+  stored on the listing row (`directory_listings.contact_email` / `contact_name`, migration 0160). The welcome mail
   after payment goes to that address (or the one Stripe collected, for an older row).
 - Each paid listing sends the owner a `directory_listing_sale` alert with the buyer. **Nothing checks ownership
   automatically and the badge shows as soon as payment lands**: a person has to check, and cancel the listing if the
   buyer does not own the company.
-- Migration 0159 must be applied before this code is deployed.
+- A company with an `active` or `past_due` listing cannot be bought again: 409 with a plain message.
+- Typed name and email are unverified: one line, capped (120 / 254), strict email check
+  (`services/public-signup-input.ts`, used by the partner sign-up too). Owner alerts label them "self-reported,
+  unverified" and show Stripe's customer name and id separately.
+- The admin list, counts and MRR take a company's live (`active`/`past_due`) listing before a newer unpaid one.
+- Migration 0160 must be applied before this code is deployed.
 - The welcome mail links to `directory.coherencedaddy.com`, `/directory-pricing` and `/partners-pricing` (audit PDS-09).
   It no longer promises monthly analytics reports: no code sends them (PDS-05).
 

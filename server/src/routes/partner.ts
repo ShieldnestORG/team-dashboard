@@ -14,6 +14,7 @@ import { createCheckoutSession } from "../services/stripe-checkout.js";
 import { stripeConfigured } from "../services/stripe-client.js";
 import { sendTransactional } from "../services/email-templates.js";
 import { authRateLimit } from "../middleware/global-rate-limit.js";
+import { cleanEmail, cleanLine } from "../services/public-signup-input.js";
 
 const COMPANY_ID =
   process.env.TEAM_DASHBOARD_COMPANY_ID ||
@@ -66,17 +67,11 @@ export function partnerRoutes(db: Db): Router {
   // and emails the partner-welcome template with dashboard magic link.
   router.post("/public/enroll", authRateLimit, async (req, res) => {
     try {
-      const businessName = typeof req.body?.businessName === "string"
-        ? req.body.businessName.trim()
-        : "";
-      const email = typeof req.body?.email === "string" ? req.body.email.trim() : "";
+      const businessName = cleanLine(req.body?.businessName);
+      const email = cleanEmail(req.body?.email);
       const tierInput = typeof req.body?.tier === "string" ? req.body.tier.trim().toLowerCase() : "";
-      const contactName = typeof req.body?.contactName === "string"
-        ? req.body.contactName.trim()
-        : "";
-      const websiteUrl = typeof req.body?.websiteUrl === "string"
-        ? req.body.websiteUrl.trim()
-        : "";
+      const contactName = cleanLine(req.body?.contactName);
+      const websiteUrl = cleanLine(req.body?.websiteUrl, 254);
       const requestedSlug = typeof req.body?.slug === "string" ? req.body.slug.trim() : "";
       const industry = typeof req.body?.industry === "string"
         ? req.body.industry.trim()
@@ -86,7 +81,7 @@ export function partnerRoutes(db: Db): Router {
         res.status(400).json({ error: "businessName is required" });
         return;
       }
-      if (!email || !email.includes("@")) {
+      if (!email) {
         res.status(400).json({ error: "Valid email is required" });
         return;
       }
