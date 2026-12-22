@@ -80,6 +80,8 @@ directoryListingMentions
 
 `POST /api/directory-listings/public/enroll` (no auth; body `{ companySlug, email, tier, contactName? }`):
 
+- Limited by `authRateLimit` (20 a minute per IP, shared with partner sign-up and sign-in). Failures answer a generic
+  message; the real error is logged.
 - Only an existing company can be bought. An unknown slug answers **404** with a message to email
   info@coherencedaddy.com; no company entry is created.
 - Nothing is written to `intel_companies`, which the open `/api/intel` endpoints serve. The buyer's email and name are

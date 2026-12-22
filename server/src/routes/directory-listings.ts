@@ -33,6 +33,7 @@ import {
 import { decrementUnsentPayouts } from "../services/payout-adjust.js";
 import { recordClawback } from "../services/clawback.js";
 import { logAdminAccess } from "../middleware/log-admin-access.js";
+import { authRateLimit } from "../middleware/global-rate-limit.js";
 import { logger } from "../middleware/logger.js";
 import { sendTransactional } from "../services/email-templates.js";
 
@@ -265,7 +266,7 @@ export function directoryListingsRoutes(db: Db): Router {
   // POST /api/directory-listings/public/enroll — public self-serve enrollment
   // No auth required. Body: { companySlug, email, tier, contactName }
   // ---------------------------------------------------------------------------
-  router.post("/public/enroll", async (req, res) => {
+  router.post("/public/enroll", authRateLimit, async (req, res) => {
     try {
       const companySlug = typeof req.body?.companySlug === "string"
         ? req.body.companySlug.trim().toLowerCase()
@@ -317,7 +318,7 @@ export function directoryListingsRoutes(db: Db): Router {
       res.json({ checkoutUrl: url, sessionId: listingId });
     } catch (err) {
       logger.error({ err }, "directory-listings: public enroll failed");
-      res.status(500).json({ error: (err as Error).message });
+      res.status(500).json({ error: "Sign-up failed. Please try again, or email info@coherencedaddy.com." });
     }
   });
 

@@ -13,6 +13,7 @@ import { runPartnerOnboarding, prefillPartnerFromWebsite } from "../services/par
 import { createCheckoutSession } from "../services/stripe-checkout.js";
 import { stripeConfigured } from "../services/stripe-client.js";
 import { sendTransactional } from "../services/email-templates.js";
+import { authRateLimit } from "../middleware/global-rate-limit.js";
 
 const COMPANY_ID =
   process.env.TEAM_DASHBOARD_COMPANY_ID ||
@@ -63,7 +64,7 @@ export function partnerRoutes(db: Db): Router {
   // Creates a pending_payment partner row and a Stripe Checkout session.
   // On successful payment, the shared partner webhook flips status to 'active'
   // and emails the partner-welcome template with dashboard magic link.
-  router.post("/public/enroll", async (req, res) => {
+  router.post("/public/enroll", authRateLimit, async (req, res) => {
     try {
       const businessName = typeof req.body?.businessName === "string"
         ? req.body.businessName.trim()
@@ -109,16 +110,13 @@ export function partnerRoutes(db: Db): Router {
         res.status(400).json({ error: "tier must be one of: proof, performance, premium" });
         return;
       }
-      if (!stripeConfigured()) {
-        res.status(503).json({ error: "STRIPE_SECRET_KEY not configured" });
-        return;
-      }
+      // The public is told only that sign-up is unavailable; the env var name
+      // goes to the log.
       const priceIdEnv = tierPriceEnv[tierInput];
       const priceId = process.env[priceIdEnv];
-      if (!priceId) {
-        res.status(400).json({
-          error: `No Stripe price configured for tier '${tierInput}' (env: ${priceIdEnv})`,
-        });
+      if (!stripeConfigured() || !priceId) {
+        logger.error({ tier: tierInput, priceIdEnv }, "partner-network: public enroll is not configured");
+        res.status(stripeConfigured() ? 400 : 503).json({ error: "Sign-up failed. Please try again, or email info@coherencedaddy.com." });
         return;
       }
 
@@ -193,7 +191,7 @@ export function partnerRoutes(db: Db): Router {
       });
     } catch (err) {
       logger.error({ err }, "partner-network: public enroll failed");
-      res.status(500).json({ error: (err as Error).message });
+      res.status(500).json({ error: "Sign-up failed. Please try again, or email info@coherencedaddy.com." });
     }
   });
 
