@@ -89,7 +89,7 @@ export function creditscoreRoutes(db: Db): Router {
     const tier = typeof req.body?.tier === "string" ? req.body.tier : "";
     const url = typeof req.body?.url === "string" ? req.body.url : "";
     const email =
-      typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : undefined;
+      typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() || undefined : undefined;
     const auditResultId =
       typeof req.body?.audit_result_id === "string"
         ? req.body.audit_result_id

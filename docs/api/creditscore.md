@@ -77,7 +77,7 @@ Handles five event types. The Stripe endpoint must also be subscribed to `checko
 
 | Event | Action |
 |---|---|
-| `checkout.session.completed` | Only when `payment_status` is `paid` or `no_payment_required` (100% promo code): flip pending sub → `active` (sub) / `fulfilled` (one-time), kick off initial audit, fire tier-appropriate welcome email. An `unpaid` (bank payment) session stays pending. Only the delivery that moves the row out of `pending` fulfils, so a redelivered event sends nothing again. |
+| `checkout.session.completed` | Saves the address Stripe collected (`customer_details.email`, else `customer_email`) on the row unless it already has one (before 2026-12-22 it was never copied, so web buyers got no report). Only when `payment_status` is `paid` or `no_payment_required` (100% promo code): flip pending sub → `active` (sub) / `fulfilled` (one-time), kick off initial audit, fire tier-appropriate welcome email. An `unpaid` (bank payment) session stays pending. Only the delivery that moves the row out of `pending` fulfils, so a redelivered event sends nothing again. |
 | `checkout.session.async_payment_succeeded` | Same as above, once the money has arrived. |
 | `invoice.paid` | Update `current_period_start`/`end`, ensure `status=active` |
 | `customer.subscription.updated` | Map Stripe status → `active | past_due | canceled`, update period |

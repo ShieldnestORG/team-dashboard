@@ -1,4 +1,4 @@
-import { and, desc, eq, or } from "drizzle-orm";
+import { and, desc, eq, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   creditscorePlans,
@@ -176,7 +176,7 @@ export function creditscoreService(db: Db) {
 
     await db.insert(creditscoreSubscriptions).values({
       companyId: args.companyId ?? null,
-      email: args.email ?? null,
+      email: args.email || null,
       domain,
       planId: plan.id,
       tier: plan.tier,
@@ -390,6 +390,8 @@ export function creditscoreService(db: Db) {
     subscription?: string;
     payment_intent?: string;
     payment_status?: string;
+    customer_email?: string | null;
+    customer_details?: { email?: string | null } | null;
     metadata?: Record<string, string>;
   }) {
     const meta = session.metadata ?? {};
@@ -398,6 +400,14 @@ export function creditscoreService(db: Db) {
       eq(creditscoreSubscriptions.stripeCheckoutSessionId, session.id),
       eq(creditscoreSubscriptions.status, "pending"),
     );
+    // The storefront's buy button sends no address, so the one Stripe collected
+    // is often the only one there is. Every report send needs it on the row.
+    const buyerEmail = (session.customer_details?.email || session.customer_email || "")
+      .trim()
+      .toLowerCase();
+    const keepEmail = buyerEmail
+      ? { email: sql`coalesce(nullif(${creditscoreSubscriptions.email}, ''), ${buyerEmail})` }
+      : {};
 
     // A bank payment completes checkout before the money arrives: stay pending
     // and let checkout.session.async_payment_succeeded fulfil it.
@@ -407,6 +417,10 @@ export function creditscoreService(db: Db) {
         { sessionId: session.id, paymentStatus: session.payment_status },
         "creditscore: checkout not paid yet — not fulfilling",
       );
+      await db
+        .update(creditscoreSubscriptions)
+        .set({ ...keepEmail, updatedAt: new Date() })
+        .where(stillPending);
       return;
     }
 
@@ -415,6 +429,7 @@ export function creditscoreService(db: Db) {
     const [sub] = await db
       .update(creditscoreSubscriptions)
       .set({
+        ...keepEmail,
         stripeCustomerId: session.customer ?? null,
         stripeSubscriptionId: session.subscription ?? null,
         stripePaymentIntentId: session.payment_intent ?? null,

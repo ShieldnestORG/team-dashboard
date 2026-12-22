@@ -147,3 +147,50 @@ describe("fulfil only once, and only when the money is there (SS-11)", () => {
     expect(mocks.sendEmail).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("the buyer's address reaches the row and the report (SS-1)", () => {
+  async function sentTo() {
+    await vi.waitFor(() => expect(mocks.sendEmail).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+    return (mocks.sendEmail.mock.calls[0] as unknown as [{ to: string; kind: string }])[0];
+  }
+
+  it("saves the address Stripe collected and sends the report to it", async () => {
+    await pendingRow("cs_noemail");
+    await deliver("cs_noemail");
+    expect(await sentTo()).toMatchObject({ to: "buyer@acme.test", kind: "one_time_report" });
+    expect((await rowFor("cs_noemail")).email).toBe("buyer@acme.test");
+    const reports = await testDb.db.select().from(creditscoreReports);
+    expect(reports.map((r) => r.email)).toEqual(["buyer@acme.test"]);
+  });
+
+  it("falls back to customer_email", async () => {
+    await pendingRow("cs_ce");
+    await deliver("cs_ce", { customer_details: null, customer_email: "Second@Acme.test" });
+    expect((await sentTo()).to).toBe("second@acme.test");
+    expect((await rowFor("cs_ce")).email).toBe("second@acme.test");
+  });
+
+  it("keeps the address already on the row", async () => {
+    await pendingRow("cs_keep", "typed@acme.test");
+    await deliver("cs_keep");
+    expect((await sentTo()).to).toBe("typed@acme.test");
+    expect((await rowFor("cs_keep")).email).toBe("typed@acme.test");
+  });
+
+  it("keeps the address of a not-yet-paid buyer too", async () => {
+    await pendingRow("cs_wait");
+    await deliver("cs_wait", { payment_status: "unpaid" });
+    expect(await rowFor("cs_wait")).toMatchObject({ email: "buyer@acme.test", status: "pending" });
+  });
+
+  it("stores no address, not an empty one, when checkout is sent a blank email", async () => {
+    await creditscoreService(testDb.db).createCheckout({
+      tier: "report_onetime",
+      url: "https://acme.test",
+      email: "",
+    });
+    expect((await rowFor("cs_new")).email).toBeNull();
+    await deliver("cs_new");
+    expect((await sentTo()).to).toBe("buyer@acme.test");
+  });
+});
