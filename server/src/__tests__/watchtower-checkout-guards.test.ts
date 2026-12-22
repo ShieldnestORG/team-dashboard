@@ -126,3 +126,12 @@ describe("competitors (WT-1)", () => {
     expect(mocks.checkout).not.toHaveBeenCalled();
   });
 });
+
+describe("errors", () => {
+  it("does not show a buyer the internal message when Stripe checkout fails", async () => {
+    mocks.checkout.mockRejectedValueOnce(new Error("Stripe 401: check STRIPE_SECRET_KEY"));
+    const res = await post({});
+    expect(res.status).toBe(500);
+    expect(res.body.error).toBe("Could not start checkout. Please try again.");
+  });
+});

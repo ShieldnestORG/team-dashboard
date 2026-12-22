@@ -17,6 +17,12 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../services/watchtower-email-callback.js", () => ({ sendAnswerCheckReport: mocks.send }));
+// No engine is ever called; a run fails the way an internal fault would.
+vi.mock("../services/watchtower-monitor.js", () => ({
+  runPromptOneShot: vi.fn(async () => {
+    throw new Error('relation "answer_check_runs" does not exist');
+  }),
+}));
 
 // eslint-disable-next-line import/first
 import { answerCheckRoutes } from "../routes/answer-check.js";
@@ -106,5 +112,20 @@ describe("a report counts as emailed only when it was sent", () => {
     release(true);
     expect(await first).toBe(200);
     expect(mocks.send).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("errors", () => {
+  it("does not show a visitor the internal message when a check fails", async () => {
+    const app = express();
+    app.set("trust proxy", true); // a client address the rate-limit test has not used up
+    app.use(express.json());
+    app.use("/api/public", answerCheckRoutes(testDb.db));
+    const res = await request(local.via(app))
+      .post("/api/public/answer-check/run")
+      .set("X-Forwarded-For", "203.0.113.7")
+      .send({ brandName: "Acme", prompt: "best crm" });
+    expect(res.status).toBe(500);
+    expect(res.body.error).toBe("Could not run the check. Please try again.");
   });
 });

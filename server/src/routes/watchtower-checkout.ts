@@ -286,7 +286,8 @@ export function watchtowerCheckoutRoutes(db: Db): Router {
         { err, brandName, domain, promptCount: prompts.length },
         "watchtower-checkout: create session failed",
       );
-      res.status(500).json({ error: (err as Error).message });
+      // The signup form prints `error` to the buyer; the detail is in the log.
+      res.status(500).json({ error: "Could not start checkout. Please try again." });
     }
   });
 
