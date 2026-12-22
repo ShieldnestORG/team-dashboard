@@ -127,7 +127,9 @@ member entity is real, while login reuses the shared magic-link
   (falls back to global `STRIPE_WEBHOOK_SECRET` if unset)
 - **Webhook endpoint:** `POST /api/university/webhook`
 - **Checkout endpoint:** `POST /api/university/checkout`
-  Body: `{ email: string, displayName?: string, returnUrl?: string }`
+  Body: `{ email: string, displayName?: string, returnUrl?: string }`.
+  `returnUrl` is used only when it is an `https` URL on `coherencedaddy.com` or a
+  subdomain; any other value is ignored and the defaults above apply.
 - **Webhook events handled:**
   - `checkout.session.completed` → chains `linkStripeCustomerToAccount`,
     upserts `university_subscriptions` (idempotent on `stripe_subscription_id`)

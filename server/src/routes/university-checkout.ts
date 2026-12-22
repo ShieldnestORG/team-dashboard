@@ -272,6 +272,21 @@ function asClickId(v: unknown): string | null {
   return s && CLICK_ID_RE.test(s) ? s : null;
 }
 
+// returnUrl becomes Stripe's success/cancel address on a public route, so only
+// https pages on our own domain are accepted; anything else yields "" and the
+// defaults apply. Returns the parsed form, i.e. exactly what was checked.
+function asOwnReturnUrl(v: unknown): string {
+  try {
+    const url = new URL(asString(v));
+    const ours =
+      url.hostname === "coherencedaddy.com"
+      || url.hostname.endsWith(".coherencedaddy.com");
+    return url.protocol === "https:" && ours ? url.href : "";
+  } catch {
+    return "";
+  }
+}
+
 export function universityCheckoutRoutes(db: Db): Router {
   const router = Router();
 
@@ -392,7 +407,7 @@ export function universityCheckoutRoutes(db: Db): Router {
     const body = (req.body ?? {}) as CheckoutBody;
     const email = asString(body.email).toLowerCase();
     const displayName = asString(body.displayName);
-    const returnUrl = asString(body.returnUrl);
+    const returnUrl = asOwnReturnUrl(body.returnUrl);
     // Referral attribution code. Accept from the body; tolerate the query param
     // as a fallback (storefront forwards either). NOT validated/rejected here —
     // checkout stays dumb + fast; the webhook validates against the DB.
@@ -427,7 +442,7 @@ export function universityCheckoutRoutes(db: Db): Router {
     // directly on the product they paid for. Cancel → back to the storefront
     // signup page so a bounced checkout doesn't dump the visitor into a
     // logged-out portal. Caller can override either via the body's returnUrl
-    // (legacy unified base) or the env vars.
+    // (legacy unified base, coherencedaddy.com https only) or the env vars.
     const successBase =
       returnUrl
       || process.env.UNIVERSITY_SUCCESS_URL
