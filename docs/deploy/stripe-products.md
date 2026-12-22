@@ -150,8 +150,10 @@ member entity is real, while login reuses the shared magic-link
     `canceled|incomplete_expired → cancelled`. University has **no paused
     member state**, so Stripe `paused` is a deliberate no-op. A `pending` row
     can only be cancelled by this event, never activated or marked `past_due`.
-  - `customer.subscription.deleted` → set `status='cancelled'` on both rows
-    (rows preserved for history)
+  - `customer.subscription.deleted` → set `status='cancelled'` on that
+    subscription row (rows preserved for history). Here and on a `canceled`
+    update, the member is cancelled only when no other subscription of theirs is
+    `active` or `past_due`.
 - **Backend handlers:** `handleUniversityCheckout`,
   `handleUniversitySubscriptionUpdated`, `handleUniversitySubscriptionDeleted`
   in `server/src/services/university-stripe-handler.ts`. All idempotent.

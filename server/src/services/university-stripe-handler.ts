@@ -36,7 +36,8 @@
 //
 //   handleUniversitySubscriptionDeleted(db, sub)
 //     - Fired on `customer.subscription.deleted`. Sets status='cancelled' on
-//       both rows and leaves them in place for history.
+//       that subscription row, and on the member only when no other of their
+//       subscriptions is active or past_due. Rows are kept for history.
 //
 // All three handlers are idempotent. Replaying the same Stripe event must not
 // create duplicate rows or corrupt state — `handleUniversityCheckout` looks up
@@ -547,60 +548,60 @@ export async function handleUniversityCheckout(
 // ---------------------------------------------------------------------------
 
 /**
- * No-op unless this subscription is 'pending'. The member row is written first
- * and the subscription's pending → active flip claims the notices, so a retry
- * after a partial failure finishes the job and a duplicate event sends nothing.
+ * No-op unless this subscription is 'pending'. In one transaction: claim the
+ * subscription (pending → active), then activate the member only if the claim
+ * won. Mail goes out after the commit, so a redelivered or concurrent event
+ * activates and emails once, and a failure leaves both rows 'pending'.
  */
 export async function activatePendingUniversityMembership(
   db: Db,
   stripeSubscriptionId: string,
 ): Promise<boolean> {
-  const stillPending = and(
-    eq(universitySubscriptions.stripeSubscriptionId, stripeSubscriptionId),
-    eq(universitySubscriptions.status, "pending"),
-  );
-  const [sub] = await db
-    .select({
-      id: universitySubscriptions.id,
-      memberId: universitySubscriptions.memberId,
-      email: universitySubscriptions.email,
-      plan: universitySubscriptions.plan,
-      unitAmountCents: universitySubscriptions.unitAmountCents,
-    })
-    .from(universitySubscriptions)
-    .where(stillPending)
-    .limit(1);
-  if (!sub) return false;
-
   const now = new Date();
-  const plan = resolvePlanKey(sub.plan);
-  const [member] = await db
-    .update(universityMembers)
-    .set({ status: "active", plan, joinedAt: now, updatedAt: now })
-    .where(
-      sub.memberId
-        ? eq(universityMembers.id, sub.memberId)
-        : sql`LOWER(${universityMembers.email}) = ${sub.email?.toLowerCase() ?? ""}`,
-    )
-    .returning({
-      id: universityMembers.id,
-      email: universityMembers.email,
-      displayName: universityMembers.displayName,
-      founding: universityMembers.founding,
-    });
-  // Paid but no member row yet: fail so Stripe redelivers, and stay 'pending'.
-  if (!member) {
-    throw new Error(
-      `university: invoice.paid for ${stripeSubscriptionId} found no member row`,
-    );
-  }
+  const activated = await db.transaction(async (tx) => {
+    const [sub] = await tx
+      .update(universitySubscriptions)
+      .set({ status: "active", updatedAt: now })
+      .where(
+        and(
+          eq(universitySubscriptions.stripeSubscriptionId, stripeSubscriptionId),
+          eq(universitySubscriptions.status, "pending"),
+        ),
+      )
+      .returning({
+        id: universitySubscriptions.id,
+        memberId: universitySubscriptions.memberId,
+        email: universitySubscriptions.email,
+        plan: universitySubscriptions.plan,
+        unitAmountCents: universitySubscriptions.unitAmountCents,
+      });
+    if (!sub) return null;
 
-  const claimed = await db
-    .update(universitySubscriptions)
-    .set({ status: "active", updatedAt: now })
-    .where(stillPending)
-    .returning({ id: universitySubscriptions.id });
-  if (claimed.length === 0) return false;
+    const plan = resolvePlanKey(sub.plan);
+    const [member] = await tx
+      .update(universityMembers)
+      .set({ status: "active", plan, joinedAt: now, updatedAt: now })
+      .where(
+        sub.memberId
+          ? eq(universityMembers.id, sub.memberId)
+          : sql`LOWER(${universityMembers.email}) = ${sub.email?.toLowerCase() ?? ""}`,
+      )
+      .returning({
+        id: universityMembers.id,
+        email: universityMembers.email,
+        displayName: universityMembers.displayName,
+        founding: universityMembers.founding,
+      });
+    // Paid but no member row yet: roll the claim back so Stripe redelivers.
+    if (!member) {
+      throw new Error(
+        `university: invoice.paid for ${stripeSubscriptionId} found no member row`,
+      );
+    }
+    return { sub, member, plan };
+  });
+  if (!activated) return false;
+  const { sub, member, plan } = activated;
 
   await sendNewMemberNotices(db, {
     email: member.email,
@@ -617,6 +618,36 @@ export async function activatePendingUniversityMembership(
     source: "invoice.paid",
   });
   return true;
+}
+
+// A cancel/delete touches its own subscription row. The member loses access
+// only when NO subscription of theirs is still active or past_due, so ending a
+// second or never-paid one cannot revoke a paying member. Returns true when the
+// member was cancelled.
+async function cancelMemberIfNothingLive(
+  db: Db,
+  row: { memberId: string | null; email: string | null },
+  now: Date,
+): Promise<boolean> {
+  if (!row.memberId && !row.email) return false;
+  const cancelled = await db
+    .update(universityMembers)
+    .set({ status: "cancelled", updatedAt: now })
+    .where(
+      and(
+        row.memberId
+          ? eq(universityMembers.id, row.memberId)
+          : sql`LOWER(${universityMembers.email}) = ${row.email!.toLowerCase()}`,
+        sql`NOT EXISTS (
+          SELECT 1 FROM ${universitySubscriptions}
+          WHERE ${universitySubscriptions.status} IN ('active', 'past_due')
+            AND (${universitySubscriptions.memberId} = ${universityMembers.id}
+              OR LOWER(${universitySubscriptions.email}) = LOWER(${universityMembers.email}))
+        )`,
+      ),
+    )
+    .returning({ id: universityMembers.id });
+  return cancelled.length > 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -685,7 +716,9 @@ export async function handleUniversitySubscriptionUpdated(
   // Mirror onto the member entity. We match members through the subscription's
   // member_id when present, else fall back to the subscription email.
   for (const row of updatedSubs) {
-    if (row.memberId) {
+    if (status === "cancelled") {
+      await cancelMemberIfNothingLive(db, row, now);
+    } else if (row.memberId) {
       await db
         .update(universityMembers)
         .set({ status, updatedAt: now })
@@ -767,18 +800,9 @@ export async function handleUniversitySubscriptionDeleted(
       email: universitySubscriptions.email,
     });
 
+  const lostAccess: typeof updatedSubs = [];
   for (const row of updatedSubs) {
-    if (row.memberId) {
-      await db
-        .update(universityMembers)
-        .set({ status: "cancelled", updatedAt: now })
-        .where(eq(universityMembers.id, row.memberId));
-    } else if (row.email) {
-      await db
-        .update(universityMembers)
-        .set({ status: "cancelled", updatedAt: now })
-        .where(sql`LOWER(${universityMembers.email}) = ${row.email.toLowerCase()}`);
-    }
+    if (await cancelMemberIfNothingLive(db, row, now)) lostAccess.push(row);
   }
 
   if (updatedSubs.length === 0) {
@@ -803,7 +827,8 @@ export async function handleUniversitySubscriptionDeleted(
     // "Here's the door back" email. Non-fatal: a mail failure must never break
     // the webhook. accessEndDateISO is omitted — the narrow deleted-event shape
     // doesn't carry a reliable period end, and the contract marks it optional.
-    for (const row of updatedSubs) {
+    // Not sent to someone another subscription keeps in.
+    for (const row of lostAccess) {
       if (!row.email) continue;
       try {
         await sendCreditscoreEmail({

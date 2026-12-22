@@ -24,6 +24,7 @@ vi.mock("../services/stripe-client.js", () => ({
   verifyStripeSignature: () => true,
 }));
 
+import { sql } from "drizzle-orm";
 import {
   createDb,
   universityMembers,
@@ -35,6 +36,7 @@ import {
 } from "./helpers/embedded-postgres.js";
 import { startNoPgvectorTestDatabase } from "./helpers/embedded-postgres-no-pgvector.js";
 import { dispatchUniversityEvent } from "../routes/university-checkout.js";
+import { customerPortalService } from "../services/customer-portal.js";
 
 const EMAIL = "bank@pending.test";
 
@@ -190,5 +192,62 @@ describeDb("university checkout before the money clears (integration)", () => {
 
     await invoicePaid("invoice.paid", 2);
     expect((await state()).member).toBe("active");
+  });
+
+  it("cancelling a second, never-paid subscription leaves the paying member alone", async () => {
+    await checkout("paid", 1);
+    await checkout("unpaid", 2);
+    emailSpy.mockClear();
+
+    await subscriptionUpdated("incomplete_expired", 2);
+    await send("customer.subscription.deleted", { id: "sub_2", status: "canceled" });
+
+    expect((await state()).member).toBe("active");
+    expect((await state()).subs).toEqual(["sub_1:active", "sub_2:cancelled"]);
+    const [member] = await db.select().from(universityMembers);
+    expect(await customerPortalService(db).isUniversityAccount(member!.accountId!)).toBe(true);
+    // No "your membership ended" mail to someone who is still a member.
+    expect(sentKinds()).toEqual([]);
+
+    // Cancelling the last live one still ends access.
+    await send("customer.subscription.deleted", { id: "sub_1", status: "canceled" });
+    expect((await state()).member).toBe("cancelled");
+    expect(sentKinds()).toEqual(["university_canceled"]);
+  });
+
+  it("concurrent paid events activate and email exactly once", async () => {
+    await checkout("unpaid");
+    await Promise.all([
+      invoicePaid(),
+      invoicePaid("invoice.payment_succeeded"),
+      invoicePaid(),
+    ]);
+    await invoicePaid();
+
+    expect((await state()).member).toBe("active");
+    expect(sentKinds()).toEqual(["university_receipt", "university_welcome"]);
+    expect(ownerSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("no access when the subscription cannot be claimed; the redelivery activates once", async () => {
+    await checkout("unpaid");
+    await db.execute(sql.raw(`
+      CREATE FUNCTION refuse_claim() RETURNS trigger AS $$
+      BEGIN RAISE EXCEPTION 'claim refused'; END $$ LANGUAGE plpgsql`));
+    await db.execute(sql.raw(`
+      CREATE TRIGGER refuse_claim BEFORE UPDATE ON university_subscriptions
+      FOR EACH ROW WHEN (NEW.status = 'active') EXECUTE FUNCTION refuse_claim()`));
+    try {
+      await expect(invoicePaid()).rejects.toThrow();
+      expect(await state()).toEqual({ member: "pending", joinedAt: null, subs: ["sub_1:pending"] });
+      expect(sentKinds()).toEqual([]);
+    } finally {
+      await db.execute(sql.raw("DROP TRIGGER refuse_claim ON university_subscriptions"));
+      await db.execute(sql.raw("DROP FUNCTION refuse_claim"));
+    }
+
+    await invoicePaid();
+    expect((await state()).member).toBe("active");
+    expect(sentKinds()).toEqual(["university_receipt", "university_welcome"]);
   });
 });
