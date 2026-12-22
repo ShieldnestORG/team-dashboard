@@ -53,6 +53,10 @@ Two design decisions deliberately trade fidelity for shipping speed; both are fl
 - The owner gets an immediate `watchtower_run_failed` alert when a subscriber's weekly run fails, the digest is not accepted by the storefront, or there is no address to send to; and one when the whole cycle throws.
 - `returnUrl` (optional, legacy) is honoured only when it is an `https` address on `coherencedaddy.com` or a subdomain of it; anything else is ignored and the default addresses are used (2026-12-22).
 
+## Welcome email
+
+When the Stripe webhook first creates a subscription (not on a replayed event), the backend posts `kind: "watchtower_welcome"` to the storefront email callback with `messageId: "watchtower-welcome:<subscriptionId>"` and `data: { brand, domain, promptCount, competitors, firstDigestISO, dashboardUrl, manageSubscriptionUrl }` (2026-12-22). The template belongs to the storefront; until it handles this kind it answers 400 and the send is only logged.
+
 ## Cost per run (default 25 prompts × 5 engines = 125 calls)
 
 Order-of-magnitude estimates at v1 model choices and ~600 max output tokens. Treat as ceiling — most prompts return less.
@@ -151,7 +155,7 @@ PR for the source list).
 - Free-tool routes: `server/src/routes/answer-check.ts`
 - Stripe handlers: `server/src/services/watchtower-stripe-handler.ts`
 - Email callback: `server/src/services/watchtower-email-callback.ts`
-  (kinds: `watchtower_weekly_digest`, `answer_check_report`)
+  (kinds: `watchtower_weekly_digest`, `answer_check_report`, `watchtower_welcome`)
 - Storefront pages (separate repo `coherencedaddy-landing`):
   - `app/tools/answer-check/page.tsx` + `components/tools/AnswerCheckTool.tsx` — free single-prompt wedge tool (kept under /tools because it IS a free utility)
   - `app/watchtower/page.tsx` + `components/tools/WatchtowerSignup.tsx` — paid product landing + signup form (canonical surface)

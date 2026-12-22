@@ -154,3 +154,46 @@ describe("competitors named at checkout reach the digest (WT-1)", () => {
     expect(await digestData()).not.toHaveProperty("competitors");
   });
 });
+
+describe("a new buyer hears from us the same day (WT-4)", () => {
+  const welcomes = () => sentEnvelopes().filter((e) => e.kind === "watchtower_welcome");
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("sends one welcome with the first digest date, and none on a replayed event", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-22T15:00:00Z")); // a Tuesday
+    const session = checkoutSession({ competitors: JSON.stringify(["Globex"]) });
+    await handleWatchtowerCheckout(testDb.db, session);
+    await vi.waitFor(() => expect(welcomes()).toHaveLength(1));
+    await handleWatchtowerCheckout(testDb.db, session);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(welcomes()).toHaveLength(1);
+    expect(welcomes()[0]).toMatchObject({
+      to: "owner@acme.test",
+      data: {
+        brand: "Acme",
+        domain: "acme.test",
+        promptCount: 1,
+        competitors: ["Globex"],
+        firstDigestISO: "2026-12-28T09:00:00.000Z",
+        dashboardUrl: expect.stringContaining("/watchtower?utm_source=watchtower-welcome"),
+        manageSubscriptionUrl: expect.stringContaining("/billing?"),
+      },
+    });
+  });
+
+  it.each([
+    ["Monday before the run", "2026-12-28T08:59:00Z", "2026-12-28T09:00:00.000Z"],
+    ["Monday after the run", "2026-12-28T09:01:00Z", "2027-01-04T09:00:00.000Z"],
+    ["Sunday", "2026-12-27T23:00:00Z", "2026-12-28T09:00:00.000Z"],
+  ])("dates the first digest correctly on a %s", async (_label, now, expected) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(now));
+    await handleWatchtowerCheckout(testDb.db, checkoutSession());
+    await vi.waitFor(() => expect(welcomes()).toHaveLength(1));
+    expect(welcomes()[0]!.data.firstDigestISO).toBe(expected);
+  });
+});

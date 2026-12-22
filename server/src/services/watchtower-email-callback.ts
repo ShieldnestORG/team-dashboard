@@ -20,7 +20,8 @@ import { logger } from "../middleware/logger.js";
 
 export type WatchtowerEmailKind =
   | "watchtower_weekly_digest"
-  | "answer_check_report";
+  | "answer_check_report"
+  | "watchtower_welcome";
 
 export interface WatchtowerWeeklyDigestData {
   brand: string;
@@ -150,6 +151,27 @@ export interface AnswerCheckReportData {
   upgradeUrl: string;
 }
 
+/** Sent once, when a paid subscription is first created. */
+export interface WatchtowerWelcomeData {
+  brand: string;
+  domain: string | null;
+  promptCount: number;
+  competitors: string[];
+  /** The first weekly run after the purchase (Monday 09:00 UTC). */
+  firstDigestISO: string;
+  /** Portal page; a new buyer signs in there with the address this went to. */
+  dashboardUrl: string;
+  manageSubscriptionUrl: string;
+}
+
+export function buildWelcomeUrls(): Pick<WatchtowerWelcomeData, "dashboardUrl" | "manageSubscriptionUrl"> {
+  const utm = "utm_source=watchtower-welcome&utm_medium=email&utm_campaign=welcome";
+  return {
+    dashboardUrl: `${portalBaseUrl()}/watchtower?${utm}`,
+    manageSubscriptionUrl: `${portalBaseUrl()}/billing?${utm}`,
+  };
+}
+
 export interface SendArgs<TData> {
   kind: WatchtowerEmailKind;
   to: string;
@@ -182,6 +204,12 @@ export async function sendAnswerCheckReport(
 
 export async function sendWatchtowerDigest(
   args: SendArgs<WatchtowerWeeklyDigestData>,
+): Promise<boolean> {
+  return postEnvelope(args);
+}
+
+export async function sendWatchtowerWelcome(
+  args: SendArgs<WatchtowerWelcomeData>,
 ): Promise<boolean> {
   return postEnvelope(args);
 }
