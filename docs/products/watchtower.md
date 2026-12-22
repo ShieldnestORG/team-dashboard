@@ -16,6 +16,7 @@ Stripe price ID lives in `docs/deploy/stripe-products.md`. Frequency `daily` is 
 - Every Monday 09:00 UTC the cron `watchtower:weekly-runs` selects every `status='active'` AND `frequency='weekly'` subscription and runs each prompt against each enabled engine.
 - One row per `(prompt, engine)` lands in `watchtower_results` with: `mentioned`, `sentiment`, `excerpt`, `raw_response` (capped 8 KB), `latency_ms`.
 - One `watchtower_runs` row aggregates the cycle and stores a JSONB summary used by the email digest (per-engine mention counts + top-3 excerpts). Since 2026-12-13 `byEngine[engine]` also has `failed` (cells the engine did not answer) and `engineErrors` lists each failed cell with its error class (e.g. `HTTP 429 RESOURCE_EXHAUSTED after 3 attempts`); a failed cell keeps `raw_response = ''` and `sentiment = 'unknown'` and is **not** a "not mentioned" result. The digest payload carries `engineFailures` (per engine: failed of queried + the most common reason) when any engine failed. After a per-day quota 429 the rest of that run's Gemini cells are not sent and are stored as failures ("daily quota used up earlier in this run (not sent)"; `EngineQuery.run`, one state per engine per run). Customers: `GET /runs/:id` gives each result `answered` (false = did not answer) and the CSV export has a `status` column (`answered` / `did not answer`, with `mentioned` and `sentiment` empty for a failed cell); the portal and the storefront email still show a failed cell as "not mentioned" until their repos change.
+- The digest's `weekStartISO` ("Week of …") is Monday 00:00 UTC of the week the run happens in (until 2026-12-22 it was the signup date, every week).
 - A digest email is sent to the recipient resolved from `watchtower_subscriptions.account_id` → `customer_accounts.email`. If no account is linked, the digest is **skipped with a warning** rather than falling back to a shared ops env address — preventing cross-customer leaks. Per-row send/skip outcomes are logged with the (masked) recipient and surface in the cron summary as `skippedNoRecipient`.
 
 ## v1 detection — DO NOT use these signals for marketing claims
@@ -121,7 +122,7 @@ same row.
 | Route | Purpose | Rate limit |
 |---|---|---|
 | `POST /run` | Run one prompt across all enabled engines, persist a row, return per-engine results | 5 per IP per 24h (in-memory bucket, identical pattern to `/api/public/audit`) |
-| `POST /email` | Attach an email to an existing run + dispatch the HTML report via the storefront Resend template `answer_check_report` | global only |
+| `POST /email` | Attach an email to an existing run + dispatch the HTML report via the storefront Resend template `answer_check_report`. `emailed_at` is set only after the storefront accepts it; otherwise `502 { "error": "We could not send the email just now. Please try again." }` and the same run can be retried (2026-12-22; before, a failed send answered `ok` and could never be retried) | global only |
 | `POST /click` | Stamp `upsell_clicked_at` on the run row when the visitor clicks the $49 Watchtower CTA | global only |
 
 Reuses the engine adapters and `detectMention()` directly via the new

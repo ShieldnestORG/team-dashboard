@@ -197,3 +197,25 @@ describe("a new buyer hears from us the same day (WT-4)", () => {
     expect(welcomes()[0]!.data.firstDigestISO).toBe(expected);
   });
 });
+
+describe("the digest is dated by the week it reports, not the signup (WT-2nd-1)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("says the Monday of the run's week", async () => {
+    await subscriber({ createdAt: new Date("2026-10-02T12:00:00Z") });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-28T09:00:05Z")); // the weekly run
+    await runWeeklyWatchtowerJobs(testDb.db);
+    expect(sentEnvelopes()[0]!.data.weekStartISO).toBe("2026-12-28T00:00:00.000Z");
+  });
+
+  it("still says that Monday for a run later in the week", async () => {
+    await subscriber();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2027-01-03T23:00:00Z")); // Sunday
+    await runWeeklyWatchtowerJobs(testDb.db);
+    expect(sentEnvelopes()[0]!.data.weekStartISO).toBe("2026-12-28T00:00:00.000Z");
+  });
+});

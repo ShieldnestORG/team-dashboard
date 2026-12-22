@@ -144,7 +144,7 @@ export async function runWeeklyWatchtowerJobs(
           continue;
         }
 
-        if (!(await sendDigest(recipient, sub.brandName, result, sub.createdAt))) {
+        if (!(await sendDigest(recipient, sub.brandName, result))) {
           alertNotDelivered(sub, "The run finished but the storefront did not accept the digest email (see server logs).");
           continue;
         }
@@ -179,7 +179,7 @@ export async function runWeeklyWatchtowerJobs(
 export function buildWeeklyDigestData(
   brand: string,
   result: Awaited<ReturnType<typeof runSubscription>>,
-  subscriptionCreatedAt: Date,
+  runAt: Date = new Date(),
 ): WatchtowerWeeklyDigestData {
   const summary = result.summary;
   const totalEngines = Object.keys(summary.byEngine).length;
@@ -191,7 +191,7 @@ export function buildWeeklyDigestData(
 
   return {
     brand,
-    weekStartISO: subscriptionCreatedAt.toISOString(),
+    weekStartISO: weekStartOf(runAt).toISOString(),
     totalMentions: result.mentionCount,
     totalPrompts: result.totalPrompts,
     totalEngines,
@@ -212,6 +212,13 @@ export function buildWeeklyDigestData(
       : {}),
     ...(engineFailures.length > 0 ? { engineFailures } : {}),
   };
+}
+
+/** Monday 00:00 UTC of the week `at` falls in: the week the digest reports. */
+function weekStartOf(at: Date): Date {
+  const start = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate()));
+  start.setUTCDate(start.getUTCDate() - ((start.getUTCDay() + 6) % 7));
+  return start;
 }
 
 /** Per engine with failed cells: counts + the most common error class. */
@@ -242,12 +249,11 @@ async function sendDigest(
   to: string,
   brand: string,
   result: Awaited<ReturnType<typeof runSubscription>>,
-  subscriptionCreatedAt: Date,
 ): Promise<boolean> {
   return sendWatchtowerDigest({
     kind: "watchtower_weekly_digest",
     to,
-    data: buildWeeklyDigestData(brand, result, subscriptionCreatedAt),
+    data: buildWeeklyDigestData(brand, result),
     messageId: `watchtower:${result.runId}`,
   });
 }
