@@ -190,6 +190,19 @@ Same semantics as content-drafts counterparts. `delivered` marks the impl as ins
 
 ---
 
+## Competitors in an audit result
+
+`competitors` in every audit result is `Array<{ domain: string; score: number | null }>`.
+
+- `score` is `null` until that competitor has had a real audit of its own site
+  (`scoreCompetitors` in `server/src/routes/audit.ts`, or the monthly competitor scans below).
+  It is never an estimate. *(Until 2026-12-22 the free audit gave each search result a random
+  number from 55 to 84: product audit finding SS-2.)*
+- The list holds real hostnames only: not the audited site, not review or social sites, not
+  bare IP addresses, no duplicates, at most 5.
+- A client must show a competitor with `score: null` by name only, and may compare scores
+  ("N points higher") only among competitors that have a number.
+
 ## Competitor scans (read-only, board-auth)
 
 ### `GET /api/creditscore/subscriptions/:id/competitor-scans?cycleTag=2026-04`
