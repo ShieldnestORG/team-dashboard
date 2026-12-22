@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import express, { Router } from "express";
 import type { Request, Response } from "express";
 import { and, count, desc, eq, gte, ilike, isNotNull, or, type SQL } from "drizzle-orm";
@@ -12,6 +13,7 @@ import { creditscoreContentAgent } from "../services/creditscore-content-agent.j
 import { creditscoreSchemaAgent } from "../services/creditscore-schema-agent.js";
 import { creditscoreCompetitorAgent } from "../services/creditscore-competitor-agent.js";
 import { creditscoreSageStrategist } from "../services/creditscore-sage-strategist.js";
+import { signBody } from "../services/creditscore-email-callback.js";
 import { logAdminAccess } from "../middleware/log-admin-access.js";
 import { logger } from "../middleware/logger.js";
 
@@ -19,6 +21,16 @@ import { logger } from "../middleware/logger.js";
 // CreditScore routes — mounted at /api/creditscore.
 // Webhook router exported separately; mount BEFORE express.json() in app.ts.
 // ---------------------------------------------------------------------------
+
+// Server-to-server proof for reads that answer about a person: the caller signs
+// the request's path and query with the key already shared with the storefront.
+function hasCallbackSignature(req: Request): boolean {
+  const secret = process.env.CREDITSCORE_CALLBACK_KEY?.trim();
+  if (!secret) return false;
+  const given = Buffer.from(String(req.headers["x-creditscore-signature"] ?? ""));
+  const expected = Buffer.from(signBody(req.originalUrl, secret));
+  return given.length === expected.length && timingSafeEqual(given, expected);
+}
 
 export function creditscoreRoutes(db: Db): Router {
   const router = Router();
@@ -28,7 +40,7 @@ export function creditscoreRoutes(db: Db): Router {
   const competitorAgent = creditscoreCompetitorAgent(db);
   const sageStrategist = creditscoreSageStrategist(db);
   // Audit middleware applied per-route on board-only endpoints. This router
-  // mixes public storefront proxies (/plans, /checkout, /entitlement,
+  // mixes public storefront proxies (/plans, /checkout,
   // /report/:id, /audit/store) with ~17 board-only admin endpoints; a
   // router-level mount would over-log the high-volume public surfaces.
   // Same pattern as intel-billing.ts.
@@ -210,8 +222,13 @@ export function creditscoreRoutes(db: Db): Router {
     }
   });
 
-  // GET /api/creditscore/entitlement?domain=X&email=Y — public
+  // GET /api/creditscore/entitlement?domain=X&email=Y — signed callers only.
+  // It says whether an address or domain pays for a plan, so it is not public.
   router.get("/entitlement", async (req: Request, res: Response) => {
+    if (!hasCallbackSignature(req)) {
+      res.status(401).json({ error: "Unauthorized" });
+      return;
+    }
     const domain = typeof req.query.domain === "string" ? req.query.domain : undefined;
     const email = typeof req.query.email === "string" ? req.query.email.toLowerCase() : undefined;
     if (!domain && !email) {
