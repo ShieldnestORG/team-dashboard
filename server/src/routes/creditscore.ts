@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import express, { Router } from "express";
 import type { Request, Response } from "express";
+import rateLimit from "express-rate-limit";
 import { and, count, desc, eq, gte, ilike, isNotNull, or, type SQL } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
@@ -21,6 +22,22 @@ import { logger } from "../middleware/logger.js";
 // CreditScore routes — mounted at /api/creditscore.
 // Webhook router exported separately; mount BEFORE express.json() in app.ts.
 // ---------------------------------------------------------------------------
+
+// Unauthenticated writes: each makes a database row, and checkout a Stripe
+// session. Same numbers as authRateLimit, but its own counter: behind the
+// storefront rewrite many visitors share one address, and sharing the sign-in
+// counter would let buy clicks block sign-ins.
+const publicWriteLimit = () =>
+  rateLimit({
+    windowMs: 60_000,
+    max: 20,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: "Too many requests. Please try again in a minute." },
+  });
+
+// A real free-audit result is at most three pages of 60,000 characters.
+const MAX_AUDIT_RESULT_CHARS = 1_000_000;
 
 // Server-to-server proof for reads that answer about a person: the caller signs
 // the request's path and query with the key already shared with the storefront.
@@ -68,7 +85,7 @@ export function creditscoreRoutes(db: Db): Router {
   });
 
   // POST /api/creditscore/checkout — public (storefront proxies here)
-  router.post("/checkout", async (req: Request, res: Response) => {
+  router.post("/checkout", publicWriteLimit(), async (req: Request, res: Response) => {
     const tier = typeof req.body?.tier === "string" ? req.body.tier : "";
     const url = typeof req.body?.url === "string" ? req.body.url : "";
     const email =
@@ -89,13 +106,12 @@ export function creditscoreRoutes(db: Db): Router {
       const out = await svc.createCheckout({ tier, url, email, auditResultId, companyId });
       res.json(out);
     } catch (err) {
-      const msg = (err as Error).message;
-      if (msg.includes("not implemented")) {
-        res.status(501).json({ error: msg });
+      if ((err as Error).message.includes("not implemented")) {
+        res.status(501).json({ error: "Checkout is not available" });
         return;
       }
       logger.error({ err, tier }, "creditscore: checkout failed");
-      res.status(500).json({ error: msg });
+      res.status(500).json({ error: "Could not start checkout. Please try again." });
     }
   });
 
@@ -683,7 +699,7 @@ export function creditscoreRoutes(db: Db): Router {
 
   // POST /api/creditscore/audit/store — public (storefront proxies free-audit
   // results here from the in-browser SSE stream so we can upsell against them)
-  router.post("/audit/store", async (req: Request, res: Response) => {
+  router.post("/audit/store", publicWriteLimit(), async (req: Request, res: Response) => {
     const url = typeof req.body?.url === "string" ? req.body.url : "";
     const email =
       typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : undefined;
@@ -692,12 +708,16 @@ export function creditscoreRoutes(db: Db): Router {
       res.status(400).json({ error: "url and result required" });
       return;
     }
+    if (JSON.stringify(result).length > MAX_AUDIT_RESULT_CHARS) {
+      res.status(413).json({ error: "result is too large" });
+      return;
+    }
     try {
       const out = await svc.storeAuditResult({ url, email, result });
       res.json(out);
     } catch (err) {
       logger.error({ err }, "creditscore: audit/store failed");
-      res.status(500).json({ error: (err as Error).message });
+      res.status(500).json({ error: "Could not store the audit result" });
     }
   });
 
@@ -720,9 +740,9 @@ export function creditscoreWebhookRouter(db: Db): Router {
         logger.error({ err }, "creditscore: webhook failed");
         const msg = (err as Error).message;
         if (msg.includes("Invalid Stripe signature")) {
-          res.status(400).json({ error: msg });
+          res.status(400).json({ error: "Invalid Stripe signature" });
         } else {
-          res.status(500).json({ error: msg });
+          res.status(500).json({ error: "Webhook handler failed" });
         }
       }
     },

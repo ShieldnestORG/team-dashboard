@@ -57,7 +57,9 @@ Public. Storefront (`coherencedaddy-landing`) proxies this from `freetools.coher
 { "url": "https://checkout.stripe.com/...", "sessionId": "cs_..." }
 ```
 
-**Errors**
+**Errors** (since 2026-12-22 the body never carries internal error text)
+- `429` — more than 20 calls a minute from one address (`POST /checkout` and `POST /audit/store`, each counted on its own)
+- `413` — `POST /audit/store` only: `result` is over 1,000,000 characters of JSON
 - `400` — `tier` or `url` missing / invalid URL
 - `501` — plan has no Stripe price configured (shouldn't happen in prod)
 
@@ -71,16 +73,17 @@ Redirect URLs resolve from env (`CREDITSCORE_SUCCESS_URL` / `CREDITSCORE_CANCEL_
 
 Public, but signature-verified against `STRIPE_WEBHOOK_SECRET_CREDITSCORE`. Mounted **before** `express.json()` with raw body.
 
-Handles four event types:
+Handles five event types. The Stripe endpoint must also be subscribed to `checkout.session.async_payment_succeeded`, or a bank-payment buyer is never fulfilled:
 
 | Event | Action |
 |---|---|
-| `checkout.session.completed` | Flip pending sub → `active` (sub) / `fulfilled` (one-time). Kick off initial audit. Fire tier-appropriate welcome email. |
+| `checkout.session.completed` | Only when `payment_status` is `paid` or `no_payment_required` (100% promo code): flip pending sub → `active` (sub) / `fulfilled` (one-time), kick off initial audit, fire tier-appropriate welcome email. An `unpaid` (bank payment) session stays pending. Only the delivery that moves the row out of `pending` fulfils, so a redelivered event sends nothing again. |
+| `checkout.session.async_payment_succeeded` | Same as above, once the money has arrived. |
 | `invoice.paid` | Update `current_period_start`/`end`, ensure `status=active` |
 | `customer.subscription.updated` | Map Stripe status → `active | past_due | canceled`, update period |
 | `customer.subscription.deleted` | `status=canceled`, `canceled_at=now()` |
 
-Returns `{ received: true, handled: true, type }` on success; `400` on invalid signature; `500` on handler error.
+Returns `{ received: true, handled: true, type }` on success; `400` on invalid signature; `500` `{ "error": "Webhook handler failed" }` on handler error (the detail is logged, not returned).
 
 ---
 

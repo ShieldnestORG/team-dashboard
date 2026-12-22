@@ -389,11 +389,30 @@ export function creditscoreService(db: Db) {
     customer?: string;
     subscription?: string;
     payment_intent?: string;
+    payment_status?: string;
     metadata?: Record<string, string>;
   }) {
     const meta = session.metadata ?? {};
     const oneTime = meta.billing_interval === "one_time";
-    await db
+    const stillPending = and(
+      eq(creditscoreSubscriptions.stripeCheckoutSessionId, session.id),
+      eq(creditscoreSubscriptions.status, "pending"),
+    );
+
+    // A bank payment completes checkout before the money arrives: stay pending
+    // and let checkout.session.async_payment_succeeded fulfil it.
+    // "no_payment_required" is a 100% promo code.
+    if (session.payment_status !== "paid" && session.payment_status !== "no_payment_required") {
+      logger.info(
+        { sessionId: session.id, paymentStatus: session.payment_status },
+        "creditscore: checkout not paid yet — not fulfilling",
+      );
+      return;
+    }
+
+    // Only the delivery that moves the row out of pending fulfils, so a
+    // redelivered event does not regenerate and resend the report.
+    const [sub] = await db
       .update(creditscoreSubscriptions)
       .set({
         stripeCustomerId: session.customer ?? null,
@@ -402,22 +421,12 @@ export function creditscoreService(db: Db) {
         status: oneTime ? "fulfilled" : "active",
         updatedAt: new Date(),
       })
-      .where(
-        and(
-          eq(creditscoreSubscriptions.stripeCheckoutSessionId, session.id),
-          eq(creditscoreSubscriptions.status, "pending"),
-        ),
-      );
+      .where(stillPending)
+      .returning();
 
     // Kick off the initial audit for the purchased domain and send the
     // tier-appropriate welcome email. Fire-and-forget — errors are logged
     // but do not fail the webhook.
-    const row = await db
-      .select()
-      .from(creditscoreSubscriptions)
-      .where(eq(creditscoreSubscriptions.stripeCheckoutSessionId, session.id))
-      .limit(1);
-    const sub = row[0];
     if (sub && meta.url) {
       void generateReport(meta.url, {
         subscriptionId: sub.id,
@@ -473,7 +482,10 @@ export function creditscoreService(db: Db) {
       data: { object: Record<string, unknown> };
     };
 
-    if (event.type === "checkout.session.completed") {
+    if (
+      event.type === "checkout.session.completed" ||
+      event.type === "checkout.session.async_payment_succeeded"
+    ) {
       const session = event.data.object as {
         id: string;
         customer?: string;
@@ -481,6 +493,7 @@ export function creditscoreService(db: Db) {
         customer_details?: { email?: string | null } | null;
         subscription?: string;
         payment_intent?: string;
+        payment_status?: string;
         metadata?: Record<string, string>;
       };
       if (session.metadata?.product === "creditscore") {

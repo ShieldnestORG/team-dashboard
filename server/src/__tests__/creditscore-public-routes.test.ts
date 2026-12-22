@@ -4,7 +4,8 @@ import request from "supertest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useLocalServer } from "./helpers/supertest-server.js";
 
-// Public CreditScore routes: who may ask for an entitlement (SS-10).
+// Public CreditScore routes: who may ask for an entitlement (SS-10), and the
+// limits on the unauthenticated writes (SS-11).
 
 const mocks = vi.hoisted(() => ({
   createCheckout: vi.fn(async () => ({ url: "https://checkout.stripe.test/c/cs", sessionId: "cs_1" })),
@@ -14,6 +15,7 @@ const mocks = vi.hoisted(() => ({
     status: "active",
     currentPeriodEnd: "2027-01-01T00:00:00.000Z",
   })),
+  handleWebhook: vi.fn(async (): Promise<unknown> => ({ received: true })),
 }));
 
 vi.mock("../services/creditscore.js", () => ({
@@ -21,11 +23,12 @@ vi.mock("../services/creditscore.js", () => ({
     createCheckout: mocks.createCheckout,
     storeAuditResult: mocks.storeAuditResult,
     resolveEntitlement: mocks.resolveEntitlement,
+    handleWebhook: mocks.handleWebhook,
   }),
 }));
 
 // eslint-disable-next-line import/first
-import { creditscoreRoutes } from "../routes/creditscore.js";
+import { creditscoreRoutes, creditscoreWebhookRouter } from "../routes/creditscore.js";
 
 const local = useLocalServer();
 const KEY = "test-callback-key";
@@ -82,5 +85,57 @@ describe("GET /api/creditscore/entitlement", () => {
       currentPeriodEnd: "2027-01-01T00:00:00.000Z",
     });
     expect(mocks.resolveEntitlement).toHaveBeenCalledWith({ domain: undefined, email: "buyer@acme.test" });
+  });
+});
+
+describe("public writes (SS-11)", () => {
+  const result = { score: 50, pagesScraped: 1, rawData: [] };
+
+  beforeEach(() => vi.clearAllMocks());
+
+  it.each([
+    ["/api/creditscore/checkout", { tier: "report_onetime", url: "https://acme.test" }],
+    ["/api/creditscore/audit/store", { url: "https://acme.test", result }],
+  ])("stops one address at 20 calls a minute on %s", async (path, body) => {
+    const agent = request(local.via(makeApp()));
+    for (let i = 0; i < 20; i++) expect((await agent.post(path).send(body)).status).toBe(200);
+    const res = await agent.post(path).send(body);
+    expect(res.status).toBe(429);
+    expect(res.body.error).toMatch(/try again/i);
+  });
+
+  it("refuses an audit result far bigger than a real one", async () => {
+    const res = await request(local.via(makeApp()))
+      .post("/api/creditscore/audit/store")
+      .send({ url: "https://acme.test", result: { ...result, filler: "x".repeat(1_000_001) } });
+    expect(res.status).toBe(413);
+    expect(mocks.storeAuditResult).not.toHaveBeenCalled();
+  });
+
+  it("accepts a full-size real result (three pages of 60,000 characters)", async () => {
+    const rawData = [1, 2, 3].map(() => ({ url: "https://acme.test", markdown: "x".repeat(60_000), metadata: {} }));
+    const res = await request(local.via(makeApp()))
+      .post("/api/creditscore/audit/store")
+      .send({ url: "https://acme.test", result: { ...result, rawData } });
+    expect(res.status).toBe(200);
+  });
+
+  it("does not send internal error text to the caller", async () => {
+    const secretText = 'relation "creditscore_reports" does not exist at db:5432';
+    mocks.createCheckout.mockRejectedValueOnce(new Error(secretText));
+    mocks.storeAuditResult.mockRejectedValueOnce(new Error(secretText));
+    mocks.handleWebhook.mockRejectedValueOnce(new Error(secretText));
+    const app = makeApp();
+    app.use("/api/creditscore-hook", creditscoreWebhookRouter({} as any));
+    const agent = request(local.via(app));
+    const responses = [
+      await agent.post("/api/creditscore/checkout").send({ tier: "report_onetime", url: "https://acme.test" }),
+      await agent.post("/api/creditscore/audit/store").send({ url: "https://acme.test", result }),
+      await agent.post("/api/creditscore-hook/webhook").set("Content-Type", "application/octet-stream").send("{}"),
+    ];
+    for (const res of responses) {
+      expect(res.status).toBe(500);
+      expect(res.body.error).not.toContain("creditscore_reports");
+    }
   });
 });
