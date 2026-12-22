@@ -98,6 +98,17 @@ info@coherencedaddy.com.
 
 ---
 
+## After checkout (2026-12-22, audit PDS-13)
+
+- Return addresses default to `https://api.coherencedaddy.com/billing/success?session_id={CHECKOUT_SESSION_ID}` and
+  `https://api.coherencedaddy.com/intel/pricing` (both public pages of this app). `INTEL_BILLING_SUCCESS_URL` /
+  `INTEL_BILLING_CANCEL_URL` override them. The old default host, `dashboard.coherencedaddy.com`, does not resolve.
+- The key is emailed once and only its hash is stored. If that mail is not delivered the owner gets an
+  `intel_key_email_failed` alert (buyer, plan, session; never the key). There is no re-issue path: a person revokes and
+  issues a key by hand, or refunds.
+
+---
+
 ## Upsell / Cross-Sell
 
 - Free tier users hitting quota limit → upgrade prompt inline in API response headers (`X-Quota-Remaining`, `X-Upgrade-URL`)
