@@ -49,6 +49,21 @@ function hasCallbackSignature(req: Request): boolean {
   return given.length === expected.length && timingSafeEqual(given, expected);
 }
 
+// A report link is shareable, so the public view is an allow-list: never the
+// buyer's email, the subscription, Stripe ids or the scraped pages. Inside
+// resultJson the same, and no stored error text.
+const PUBLIC_REPORT_FIELDS = [
+  "id", "domain", "score", "previousScore", "status", "shareableSlug", "resultJson", "createdAt",
+] as const;
+const PUBLIC_RESULT_FIELDS = [
+  "url", "score", "breakdown", "competitors", "recommendations", "pagesScraped", "scannedAt",
+] as const;
+
+function pick(source: unknown, keys: readonly string[]): Record<string, unknown> {
+  const from = (source ?? {}) as Record<string, unknown>;
+  return Object.fromEntries(keys.filter((k) => from[k] !== undefined).map((k) => [k, from[k]]));
+}
+
 export function creditscoreRoutes(db: Db): Router {
   const router = Router();
   const svc = creditscoreService(db);
@@ -278,7 +293,12 @@ export function creditscoreRoutes(db: Db): Router {
         res.status(404).json({ error: "Report not found" });
         return;
       }
-      res.json({ report });
+      res.json({
+        report: {
+          ...pick(report, PUBLIC_REPORT_FIELDS),
+          resultJson: pick(report.resultJson, PUBLIC_RESULT_FIELDS),
+        },
+      });
     } catch (err) {
       logger.error({ err, id }, "creditscore: getReport failed");
       res.status(500).json({ error: "Failed to fetch report" });

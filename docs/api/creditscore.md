@@ -112,7 +112,7 @@ Bundle-granted CreditScore tiers are resolved via the bundle entitlement resolve
 
 ### `GET /api/creditscore/report/:id`
 
-Public (shareable). Returns the stored report row.
+Public (shareable). Returns only the fields below, and inside `resultJson` only `url`, `score`, `breakdown`, `competitors`, `recommendations`, `pagesScraped` and `scannedAt`. Never the email, subscription id, scraped page text (`rawData`) or a stored error (until 2026-12-22 it returned the whole row). `GET /reports` (board) is unchanged.
 
 ```json
 {

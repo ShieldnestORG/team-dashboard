@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
     currentPeriodEnd: "2027-01-01T00:00:00.000Z",
   })),
   handleWebhook: vi.fn(async (): Promise<unknown> => ({ received: true })),
+  getReport: vi.fn(async (): Promise<unknown> => null),
 }));
 
 vi.mock("../services/creditscore.js", () => ({
@@ -24,6 +25,7 @@ vi.mock("../services/creditscore.js", () => ({
     storeAuditResult: mocks.storeAuditResult,
     resolveEntitlement: mocks.resolveEntitlement,
     handleWebhook: mocks.handleWebhook,
+    getReport: mocks.getReport,
   }),
 }));
 
@@ -137,5 +139,46 @@ describe("public writes (SS-11)", () => {
       expect(res.status).toBe(500);
       expect(res.body.error).not.toContain("creditscore_reports");
     }
+  });
+});
+
+describe("GET /api/creditscore/report/:id is shareable, so it names nobody", () => {
+  const page = { url: "https://acme.test", markdown: "page text", metadata: {} };
+
+  it("returns the report without the buyer, the payment ids or the scraped pages", async () => {
+    mocks.getReport.mockResolvedValueOnce({
+      id: "r-1",
+      subscriptionId: "sub-row-1",
+      domain: "acme.test",
+      email: "buyer@acme.test",
+      score: 61,
+      previousScore: null,
+      status: "complete",
+      shareableSlug: null,
+      createdAt: "2026-12-22T00:00:00.000Z",
+      updatedAt: "2026-12-22T00:00:00.000Z",
+      rawData: [page],
+      resultJson: {
+        url: "https://acme.test",
+        score: 61,
+        breakdown: {},
+        competitors: [],
+        recommendations: [],
+        pagesScraped: 1,
+        scannedAt: "2026-12-22T00:00:00.000Z",
+        rawData: [page],
+        email: "buyer@acme.test",
+        error: "insert failed for buyer@acme.test",
+      },
+    });
+    const res = await request(local.via(makeApp())).get("/api/creditscore/report/r-1");
+    expect(res.status).toBe(200);
+    expect(Object.keys(res.body.report).sort()).toEqual(
+      ["createdAt", "domain", "id", "previousScore", "resultJson", "score", "shareableSlug", "status"],
+    );
+    expect(Object.keys(res.body.report.resultJson).sort()).toEqual(
+      ["breakdown", "competitors", "pagesScraped", "recommendations", "scannedAt", "score", "url"],
+    );
+    for (const hidden of ["buyer@acme.test", "sub-row-1", "page text"]) expect(res.text).not.toContain(hidden);
   });
 });
