@@ -11,6 +11,7 @@ import * as spark from "../content-templates/spark.js";
 import * as prism from "../content-templates/prism.js";
 import * as vanguard from "../content-templates/vanguard.js";
 import * as forge from "../content-templates/forge.js";
+import * as sage from "../content-templates/sage.js";
 import { getPartnerInjection } from "./partner-content.js";
 import { buildBrandSystemPromptBlock } from "./brand-personas.js";
 import { getAeoCta, pickBlueskyCta } from "./aeo-cta.js";
@@ -92,6 +93,7 @@ const PERSONALITIES: Record<string, {
   prism,
   vanguard,
   forge,
+  sage,
 };
 
 // ---------------------------------------------------------------------------
@@ -301,6 +303,9 @@ interface GenerateOpts {
   /** Partner Network attribution — set by partner:mentions:generate so the
    *  monthly per-partner mention quota can be counted against content_items. */
   partnerId?: string;
+  /** Facts about the one business this piece is for. When set they replace the
+   *  intel context and the rotation of other partners. */
+  facts?: string;
 }
 
 interface ProducedText {
@@ -334,9 +339,11 @@ export function contentService(db: Db) {
     const platform = resolvePlatform(opts.contentType);
 
     const contextTopic = opts.contextQuery || opts.topic;
-    const context = await fetchContext(db, contextTopic);
+    const context = opts.facts ? "" : await fetchContext(db, contextTopic);
     const feedbackContext = await buildFeedbackContext(db, companyId, opts.personalityId, platform);
-    const partnerContext = await getPartnerInjection(db, opts.topic, opts.brand);
+    const partnerContext = opts.facts
+      ? `\n\n--- FACTS ---\n${opts.facts}\n--- END FACTS ---`
+      : await getPartnerInjection(db, opts.topic, opts.brand);
 
     const brandBlock = buildBrandSystemPromptBlock(opts.brand);
     const systemPrompt = personality.SYSTEM_PROMPT.replace("{CONTEXT}", context) + brandBlock;

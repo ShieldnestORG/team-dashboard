@@ -72,7 +72,7 @@ The marketing/directory landing at `partners.coherencedaddy.com` (featured partn
 |------|-----------------|---------|
 | Proof | 2 | Cipher (1 blog) + Spark (1 community) |
 | Performance | 8 | Cipher (3 blog/LinkedIn) + Blaze (3 Twitter) + Spark (2 Discord/Bluesky) |
-| Premium | 20 | Cipher (8) + Blaze (6) + Spark (4) + Sage (2 strategy docs) |
+| Premium | 20 | Cipher (9) + Blaze (7) + Spark (4). The Sage strategy docs are on top (until 2026-12-22 they were counted inside the 20, so 18 mentions were made) |
 
 ---
 
@@ -137,6 +137,16 @@ report, under `service_down`, and its HTML arrived as source code. Comped partne
 
 ---
 
+## Premium strategy document (2026-12-22, audit PDS-03)
+
+`partner:strategy-doc:premium` (1st and 15th, 08:00) writes a `sage` / `strategy_doc` content item from the partner's
+profile and last 14 days (clicks, published pieces) and emails it to the partner (`partner-strategy-doc`, owner BCC).
+No person reviews it first. No contact email, a failed generation or an undelivered mail alerts the owner
+(`partner_fulfillment_failed`). It does not count against the mention quota. Before this the job failed every run
+(no such personality or content type).
+
+---
+
 ## Fulfillment Deliverable Matrix
 
 ```
@@ -144,7 +154,7 @@ Tier     | Cipher | Blaze | Spark | Sage  | Bridge | Pixel
 ---------|--------|-------|-------|-------|--------|------
 Proof    | 1/mo   |  -    | 1/mo  |  -    | 1x     |  -
 Perform. | 3/mo   | 3/mo  | 2/mo  |  -    | 1x     |  -
-Premium  | 8/mo   | 6/mo  | 4/mo  | 2/mo  | 1x     | 1x
+Premium  | 9/mo   | 7/mo  | 4/mo  | 2/mo  | 1x     | 1x
 ```
 
 ---

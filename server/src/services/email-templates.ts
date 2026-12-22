@@ -72,6 +72,7 @@ export type EmailTemplate =
   | "directory-welcome"
   | "partner-welcome"
   | "partner-monthly-report"
+  | "partner-strategy-doc"
   | "intel-welcome"
   | "checkout-reminder"
   | "renewal-reminder"
@@ -154,6 +155,7 @@ export interface EmailVars {
   month?: string;
   clickSources?: Array<[string, number]>;
   published?: string[];
+  documentText?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -296,6 +298,21 @@ function buildPartnerMonthlyReport(vars: EmailVars): Built {
     ${dashUrl && token && ctaButton(`${dashUrl}?token=${token}`, "Open Your Dashboard →")}
     ${rule()}
     ${note(h`Questions? Reply to this email or reach us at ${mailto("info@coherencedaddy.com")}.`)}
+  `;
+
+  return customer(subject, body);
+}
+
+function buildPartnerStrategyDoc(vars: EmailVars): Built {
+  const name = vars.companyName ?? "your business";
+  const lines = (vars.documentText ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+
+  const subject = `Your strategy document: ${name}`;
+  const body = h`
+    ${heading(`Strategy for ${name}`)}
+    ${lines.map((line) => para(line))}
+    ${rule()}
+    ${note(h`Reply to this email or write to ${mailto("info@coherencedaddy.com")} to change the plan.`)}
   `;
 
   return customer(subject, body);
@@ -839,6 +856,7 @@ export const OWNER_COPY: Record<EmailTemplate, "bcc" | "notice" | "caller"> = {
   "directory-welcome": "bcc",
   "partner-welcome": "notice", // dashboard token
   "partner-monthly-report": "caller", // dashboard token; the job reports one summary
+  "partner-strategy-doc": "bcc",
   "intel-welcome": "notice", // raw API key
   "checkout-reminder": "notice", // checkout session link
   "renewal-reminder": "notice", // billing management link
@@ -893,6 +911,9 @@ export async function sendTransactional(
       break;
     case "partner-monthly-report":
       ({ subject, html, text } = buildPartnerMonthlyReport(vars));
+      break;
+    case "partner-strategy-doc":
+      ({ subject, html, text } = buildPartnerStrategyDoc(vars));
       break;
     case "intel-welcome":
       ({ subject, html, text } = buildIntelWelcome(vars));
