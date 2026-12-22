@@ -15,7 +15,15 @@ export type AlertType =
   | "provider_capped" | "provider_unauthorized" | "provider_error"
   // A blog publish target (cd / sn / tokns-app) keeps failing
   // (blog-publish-health.ts). Critical; one per target per outage.
-  | "blog_publish_failing";
+  | "blog_publish_failing"
+  // Paid products (product audit 2026-12-22). A sale, a paid fulfilment that
+  // failed and a key email that never left are critical: a person must act.
+  // Callers pass a per-subject cooldownKey so one customer cannot mute another.
+  | "partner_sale" | "directory_listing_sale" | "partner_fulfillment_failed"
+  | "intel_key_email_failed" | "partner_metrics_report"
+  // Stands in for the old owner BCC on mail that carries a key, token or
+  // private link: recipient and template name only. Routine (Sunday recap).
+  | "customer_email_sent";
 
 // Severity routing: "critical" types email immediately; "routine" types are
 // only persisted to alert_events and surfaced by the Sunday alert:weekly-recap
@@ -23,7 +31,11 @@ export type AlertType =
 // hide outages.
 export type AlertSeverity = "critical" | "routine";
 
-const ROUTINE_TYPES: ReadonlySet<AlertType> = new Set(["cron_stale", "eval_failed"]);
+const ROUTINE_TYPES: ReadonlySet<AlertType> = new Set([
+  "cron_stale",
+  "eval_failed",
+  "customer_email_sent",
+]);
 
 export function alertSeverity(type: AlertType): AlertSeverity {
   return ROUTINE_TYPES.has(type) ? "routine" : "critical";

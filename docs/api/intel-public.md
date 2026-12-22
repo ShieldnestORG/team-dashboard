@@ -8,6 +8,15 @@ All endpoints below are unauthenticated and intended for use by the public direc
 
 ---
 
+## Public company fields
+
+The company list and detail return a fixed column list (`services/intel.ts`): id, slug, name, category, directory,
+description, website, CoinGecko id, GitHub org, subreddit, Twitter handle, RSS feeds and creation time (the list in
+snake_case, the detail in camelCase). The `contact_*` columns are private and are never returned (audit finding
+PDS-01, 2026-12-22). The list adds `featured` and `listing_tier`.
+
+---
+
 ## GET /api/intel/companies
 
 List all tracked companies with pagination.

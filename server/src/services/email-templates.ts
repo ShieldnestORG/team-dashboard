@@ -14,6 +14,7 @@
 import { createTransport, type Transporter } from "nodemailer";
 import { logger } from "../middleware/logger.js";
 import { sendMailBrevoFirst, brevoConfigured } from "./brevo.js";
+import { sendAlert, type AlertType } from "./alerting.js";
 import {
   CARD,
   HAIRLINE,
@@ -70,6 +71,8 @@ function getTransporter(): Transporter | null {
 export type EmailTemplate =
   | "directory-welcome"
   | "partner-welcome"
+  | "partner-monthly-report"
+  | "partner-strategy-doc"
   | "intel-welcome"
   | "checkout-reminder"
   | "renewal-reminder"
@@ -149,6 +152,10 @@ export interface EmailVars {
   merchItem?: string;
   daysInactive?: number;
   suspensionReason?: string;
+  month?: string;
+  clickSources?: Array<[string, number]>;
+  published?: string[];
+  documentText?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -209,10 +216,13 @@ export async function sendPasswordResetEmail(to: string, resetUrl: string): Prom
 // Template builders
 // ---------------------------------------------------------------------------
 
+// Served by this app (ui/src/App.tsx, public route).
+const INTEL_PRICING_URL = "https://api.coherencedaddy.com/intel/pricing";
+
 function buildDirectoryWelcome(vars: EmailVars): Built {
   const tier = vars.listingTier ?? "Featured";
   const dirUrl = vars.directoryUrl ?? "https://directory.coherencedaddy.com";
-  const dashUrl = vars.dashboardUrl ?? "https://coherencedaddy.com/intel";
+  const dashUrl = vars.dashboardUrl ?? "https://coherencedaddy.com/directory-pricing";
   const name = vars.companyName ?? vars.recipientName ?? "there";
 
   const subject = `Your ${tier} listing is live on the Coherence Daddy Directory!`;
@@ -225,14 +235,14 @@ function buildDirectoryWelcome(vars: EmailVars): Built {
     ${bulletList([
       h`Your company card appears with a <strong>${tier}</strong> badge in search results`,
       "Our AI content engine will begin weaving your brand into relevant articles",
-      "Monthly analytics reports will land in your inbox automatically",
     ])}
 
     ${ctaButton(dirUrl, "View Your Listing →")}
-    ${secondaryLink(dashUrl, "Manage your subscription")}
+    ${secondaryLink(dashUrl, "Listing plans")}
+    ${note(h`To change or cancel your listing, email ${mailto("info@coherencedaddy.com")}.`)}
 
     ${rule()}
-    ${note(h`Want more? The ${link("https://coherencedaddy.com/partner-network", "Partner Network")} drives targeted traffic to your site through AI-generated content and tracked redirect links.`)}
+    ${note(h`Want more? The ${link("https://coherencedaddy.com/partners-pricing", "Partner Network")} drives targeted traffic to your site through AI-generated content and tracked redirect links.`)}
   `;
 
   return customer(subject, body);
@@ -240,7 +250,7 @@ function buildDirectoryWelcome(vars: EmailVars): Built {
 
 function buildPartnerWelcome(vars: EmailVars): Built {
   const name = vars.companyName ?? vars.recipientName ?? "there";
-  const dashUrl = vars.partnerDashboardUrl ?? "https://coherencedaddy.com/partner-dashboard";
+  const dashUrl = vars.partnerDashboardUrl ?? "https://coherencedaddy.com/partners-pricing";
   const token = vars.partnerToken;
 
   const subject = "Welcome to the Coherence Daddy Partner Network!";
@@ -269,10 +279,48 @@ function buildPartnerWelcome(vars: EmailVars): Built {
   return customer(subject, body);
 }
 
+function buildPartnerMonthlyReport(vars: EmailVars): Built {
+  const name = vars.companyName ?? "your business";
+  const month = vars.month ?? "last month";
+  const sources = vars.clickSources ?? [];
+  const published = vars.published ?? [];
+  const total = sources.reduce((n, [, v]) => n + v, 0);
+  const dashUrl = vars.partnerDashboardUrl;
+  const token = vars.partnerToken;
+
+  const subject = `Your ${month} partner report: ${name}`;
+  const body = h`
+    ${heading(`${name} — ${month}`)}
+    ${para(`Clicks to your website: ${total}`)}
+    ${sources.length > 0 && h`${lead("By source")}${bulletList(sources.map(([source, n]) => `${source}: ${n}`))}`}
+    ${lead(`Content published: ${published.length}`)}
+    ${published.length > 0 && bulletList(published)}
+    ${dashUrl && token && ctaButton(`${dashUrl}?token=${token}`, "Open Your Dashboard →")}
+    ${rule()}
+    ${note(h`Questions? Reply to this email or reach us at ${mailto("info@coherencedaddy.com")}.`)}
+  `;
+
+  return customer(subject, body);
+}
+
+function buildPartnerStrategyDoc(vars: EmailVars): Built {
+  const name = vars.companyName ?? "your business";
+  const lines = (vars.documentText ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+
+  const subject = `Your strategy document: ${name}`;
+  const body = h`
+    ${heading(`Strategy for ${name}`)}
+    ${lines.map((line) => para(line))}
+    ${rule()}
+    ${note(h`Reply to this email or write to ${mailto("info@coherencedaddy.com")} to change the plan.`)}
+  `;
+
+  return customer(subject, body);
+}
+
 function buildIntelWelcome(vars: EmailVars): Built {
   const plan = vars.planName ?? "Starter";
   const apiKey = vars.apiKey ?? "";
-  const docsUrl = vars.docsUrl ?? "https://coherencedaddy.com/intel/docs";
 
   const subject = `Your Coherence Daddy Intel API key — ${plan}`;
 
@@ -290,12 +338,15 @@ function buildIntelWelcome(vars: EmailVars): Built {
     ${bulletList([
       h`${code("/api/intel/companies")} — 530+ tracked projects`,
       h`${code("/api/intel/search")} — full-text + vector search`,
-      h`${code("/api/intel/prices")} — hourly price updates`,
-      h`${code("/api/intel/news")} — aggregated news + social signals`,
+      h`${code("/api/intel/company/:slug")} — one project’s profile and latest reports`,
+      h`${code("/api/intel/company/:slug/price-history")} — price history`,
+      h`${code("/api/intel/company/:slug/news")} — news for one project`,
     ])}
 
-    ${ctaButton(docsUrl, "Read the Docs →")}
-    ${secondaryLink("https://coherencedaddy.com/intel/billing", "Manage your subscription")}
+    ${vars.docsUrl
+      ? ctaButton(vars.docsUrl, "Read the Docs →")
+      : ctaButton(INTEL_PRICING_URL, "See Plans and Limits →")}
+    ${note(h`To change or cancel your plan, email ${mailto("info@coherencedaddy.com")}.`)}
 
     ${rule()}
     ${note("If you didn’t sign up, reply to this email and we’ll revoke the key immediately.")}
@@ -326,7 +377,7 @@ function buildCheckoutReminder(vars: EmailVars): Built {
 function buildRenewalReminder(vars: EmailVars): Built {
   const subName = vars.subscriptionName ?? "your subscription";
   const renewalDate = vars.renewalDate ?? "soon";
-  const manageUrl = vars.manageUrl ?? "https://coherencedaddy.com/intel/billing";
+  const manageUrl = vars.manageUrl ?? INTEL_PRICING_URL;
   const name = vars.recipientName ?? "there";
 
   const subject = `Your ${subName} renews on ${renewalDate}`;
@@ -601,7 +652,7 @@ export function buildAffiliateViolationWarning(vars: EmailVars): Built {
   const rule_ = vars.ruleCode ?? "policy_violation";
   const severity = vars.severity ?? "warning";
   const excerpt = vars.evidenceExcerpt ?? "(no excerpt available)";
-  const adminUrl = vars.adminAffiliatesUrl ?? "https://dashboard.coherencedaddy.com/affiliates/compliance";
+  const adminUrl = vars.adminAffiliatesUrl ?? "https://teamdashboard.coherencedaddy.com/affiliates/compliance";
 
   const subject = `[${severity.toUpperCase()}] Affiliate violation detected — ${affiliate}`;
 
@@ -797,23 +848,55 @@ export async function sendSharerWelcomeEmail(input: SharerWelcomeInput): Promise
 // Public API
 // ---------------------------------------------------------------------------
 
+// What the owner gets for each template. "bcc": a copy of the mail, only for a
+// mail that carries no credential, token or private link. "notice": an alert
+// naming the template and the recipient, nothing else. A new template does not
+// compile until it is listed here; when in doubt it is "notice".
+export const OWNER_COPY: Record<EmailTemplate, "bcc" | "notice" | "caller"> = {
+  "directory-welcome": "bcc",
+  "partner-welcome": "notice", // dashboard token
+  "partner-monthly-report": "caller", // dashboard token; the job reports one summary
+  "partner-strategy-doc": "bcc",
+  "intel-welcome": "notice", // raw API key
+  "checkout-reminder": "notice", // checkout session link
+  "renewal-reminder": "notice", // billing management link
+  "affiliate-application": "bcc",
+  "affiliate-approved": "bcc",
+  "affiliate-reset-password": "notice", // reset link
+  "affiliate-pending-digest": "bcc",
+  "affiliate-commission-created": "bcc",
+  "affiliate-commission-approved": "bcc",
+  "affiliate-payout-sent": "bcc",
+  "affiliate-payout-held": "bcc",
+  "affiliate-lock-expired": "bcc",
+  "affiliate-lead-status-change": "bcc",
+  "affiliate-tier-upgraded": "bcc",
+  "affiliate-violation-warning": "bcc",
+  "affiliate-suspended": "bcc",
+  "affiliate-giveaway-winner": "bcc",
+  "affiliate-reengagement": "bcc",
+  "affiliate-merch-shipped": "bcc",
+};
+
 /**
  * Send a transactional email using one of the named templates.
- * Silently skips if SMTP is not configured.
+ * Silently skips if SMTP is not configured. Never throws on a failed send:
+ * answers true only when the mail was handed to a transport.
  */
 export async function sendTransactional(
   template: EmailTemplate,
   to: string,
   vars: EmailVars,
-): Promise<void> {
+): Promise<boolean> {
   const transport = getTransporter();
   if (!transport && !brevoConfigured()) {
     logger.warn({ template, to }, "email-templates: no transport (Brevo/SMTP) — email skipped");
-    return;
+    return false;
   }
 
   const from = process.env.ALERT_EMAIL_FROM ?? "noreply@coherencedaddy.com";
-  const bcc = process.env.ALERT_EMAIL_TO ?? undefined;
+  const owner = process.env.ALERT_EMAIL_TO ?? undefined;
+  const bcc = OWNER_COPY[template] === "bcc" ? owner : undefined;
 
   let subject: string;
   let html: string;
@@ -825,6 +908,12 @@ export async function sendTransactional(
       break;
     case "partner-welcome":
       ({ subject, html, text } = buildPartnerWelcome(vars));
+      break;
+    case "partner-monthly-report":
+      ({ subject, html, text } = buildPartnerMonthlyReport(vars));
+      break;
+    case "partner-strategy-doc":
+      ({ subject, html, text } = buildPartnerStrategyDoc(vars));
       break;
     case "intel-welcome":
       ({ subject, html, text } = buildIntelWelcome(vars));
@@ -886,19 +975,30 @@ export async function sendTransactional(
     default: {
       const _exhaustive: never = template;
       logger.error({ template: _exhaustive }, "email-templates: unknown template");
-      return;
+      return false;
     }
   }
 
   try {
     // Brevo-first; falls back to Proton SMTP if Brevo is unconfigured or fails.
     const sent = await sendMailBrevoFirst({ from, to, bcc, subject, html, text }, transport);
-    if (sent) {
-      logger.info({ template, to }, "email-templates: sent");
-    } else {
+    if (!sent) {
       logger.warn({ template, to }, "email-templates: send dropped (Brevo unconfigured/failed and no SMTP fallback)");
+      return false;
     }
+    logger.info({ template, to }, "email-templates: sent");
   } catch (err) {
     logger.error({ err, template, to }, "email-templates: send failed");
+    return false;
   }
+
+  if (owner && OWNER_COPY[template] === "notice") {
+    await sendAlert(
+      "customer_email_sent" as AlertType,
+      `Email sent: ${template}`,
+      `Template: ${template}\nTo: ${to}\n\nNo copy is attached: this mail carries a key, token or private link.`,
+      { cooldownKey: `customer_email_sent:${template}:${to}` },
+    );
+  }
+  return true;
 }

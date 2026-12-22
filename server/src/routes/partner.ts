@@ -13,6 +13,8 @@ import { runPartnerOnboarding, prefillPartnerFromWebsite } from "../services/par
 import { createCheckoutSession } from "../services/stripe-checkout.js";
 import { stripeConfigured } from "../services/stripe-client.js";
 import { sendTransactional } from "../services/email-templates.js";
+import { authRateLimit } from "../middleware/global-rate-limit.js";
+import { cleanEmail, cleanLine } from "../services/public-signup-input.js";
 
 const COMPANY_ID =
   process.env.TEAM_DASHBOARD_COMPANY_ID ||
@@ -63,19 +65,13 @@ export function partnerRoutes(db: Db): Router {
   // Creates a pending_payment partner row and a Stripe Checkout session.
   // On successful payment, the shared partner webhook flips status to 'active'
   // and emails the partner-welcome template with dashboard magic link.
-  router.post("/public/enroll", async (req, res) => {
+  router.post("/public/enroll", authRateLimit, async (req, res) => {
     try {
-      const businessName = typeof req.body?.businessName === "string"
-        ? req.body.businessName.trim()
-        : "";
-      const email = typeof req.body?.email === "string" ? req.body.email.trim() : "";
+      const businessName = cleanLine(req.body?.businessName);
+      const email = cleanEmail(req.body?.email);
       const tierInput = typeof req.body?.tier === "string" ? req.body.tier.trim().toLowerCase() : "";
-      const contactName = typeof req.body?.contactName === "string"
-        ? req.body.contactName.trim()
-        : "";
-      const websiteUrl = typeof req.body?.websiteUrl === "string"
-        ? req.body.websiteUrl.trim()
-        : "";
+      const contactName = cleanLine(req.body?.contactName);
+      const websiteUrl = cleanLine(req.body?.websiteUrl, 254);
       const requestedSlug = typeof req.body?.slug === "string" ? req.body.slug.trim() : "";
       const industry = typeof req.body?.industry === "string"
         ? req.body.industry.trim()
@@ -85,7 +81,7 @@ export function partnerRoutes(db: Db): Router {
         res.status(400).json({ error: "businessName is required" });
         return;
       }
-      if (!email || !email.includes("@")) {
+      if (!email) {
         res.status(400).json({ error: "Valid email is required" });
         return;
       }
@@ -109,16 +105,13 @@ export function partnerRoutes(db: Db): Router {
         res.status(400).json({ error: "tier must be one of: proof, performance, premium" });
         return;
       }
-      if (!stripeConfigured()) {
-        res.status(503).json({ error: "STRIPE_SECRET_KEY not configured" });
-        return;
-      }
+      // The public is told only that sign-up is unavailable; the env var name
+      // goes to the log.
       const priceIdEnv = tierPriceEnv[tierInput];
       const priceId = process.env[priceIdEnv];
-      if (!priceId) {
-        res.status(400).json({
-          error: `No Stripe price configured for tier '${tierInput}' (env: ${priceIdEnv})`,
-        });
+      if (!stripeConfigured() || !priceId) {
+        logger.error({ tier: tierInput, priceIdEnv }, "partner-network: public enroll is not configured");
+        res.status(stripeConfigured() ? 400 : 503).json({ error: "Sign-up failed. Please try again, or email info@coherencedaddy.com." });
         return;
       }
 
@@ -193,7 +186,7 @@ export function partnerRoutes(db: Db): Router {
       });
     } catch (err) {
       logger.error({ err }, "partner-network: public enroll failed");
-      res.status(500).json({ error: (err as Error).message });
+      res.status(500).json({ error: "Sign-up failed. Please try again, or email info@coherencedaddy.com." });
     }
   });
 

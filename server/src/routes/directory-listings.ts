@@ -8,7 +8,7 @@
 
 import { Router } from "express";
 import type { Request, Response, NextFunction } from "express";
-import { and, eq, isNull, notInArray, sql } from "drizzle-orm";
+import { and, eq, isNull, notInArray, sql, inArray } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   affiliates,
@@ -16,6 +16,7 @@ import {
   intelCompanies,
   partnerCompanies,
   referralAttribution,
+  directoryListings,
 } from "@paperclipai/db";
 import {
   directoryListingsService,
@@ -33,8 +34,11 @@ import {
 import { decrementUnsentPayouts } from "../services/payout-adjust.js";
 import { recordClawback } from "../services/clawback.js";
 import { logAdminAccess } from "../middleware/log-admin-access.js";
+import { authRateLimit } from "../middleware/global-rate-limit.js";
+import { cleanEmail, cleanLine } from "../services/public-signup-input.js";
 import { logger } from "../middleware/logger.js";
 import { sendTransactional } from "../services/email-templates.js";
+import { sendAlert, type AlertType } from "../services/alerting.js";
 
 // Phase 3 — attribution-type-aware commission rate.
 // led_cd_finalized pays a 25% bonus over the default rate; cd_direct pays 0
@@ -265,22 +269,20 @@ export function directoryListingsRoutes(db: Db): Router {
   // POST /api/directory-listings/public/enroll — public self-serve enrollment
   // No auth required. Body: { companySlug, email, tier, contactName }
   // ---------------------------------------------------------------------------
-  router.post("/public/enroll", async (req, res) => {
+  router.post("/public/enroll", authRateLimit, async (req, res) => {
     try {
       const companySlug = typeof req.body?.companySlug === "string"
         ? req.body.companySlug.trim().toLowerCase()
         : "";
-      const email = typeof req.body?.email === "string" ? req.body.email.trim() : "";
+      const email = cleanEmail(req.body?.email);
       const tier = req.body?.tier as ListingTierSlug;
-      const contactName = typeof req.body?.contactName === "string"
-        ? req.body.contactName.trim()
-        : "";
+      const contactName = cleanLine(req.body?.contactName);
 
       if (!companySlug) {
         res.status(400).json({ error: "companySlug is required" });
         return;
       }
-      if (!email || !email.includes("@")) {
+      if (!email) {
         res.status(400).json({ error: "Valid email is required" });
         return;
       }
@@ -289,55 +291,54 @@ export function directoryListingsRoutes(db: Db): Router {
         return;
       }
 
-      // Look up or create a stub company
-      const existing = await db
-        .select()
+      // Read only: nothing here may write to the public company row, and an
+      // unknown slug never creates one (anyone can call this, unpaid).
+      const [company] = await db
+        .select({ id: intelCompanies.id })
         .from(intelCompanies)
         .where(eq(intelCompanies.slug, companySlug))
         .limit(1);
-
-      let companyId: number;
-      if (existing.length > 0) {
-        companyId = existing[0].id;
-        // Update contact email/name if missing
-        const patch: Record<string, unknown> = {};
-        if (!existing[0].contactEmail && email) patch.contactEmail = email;
-        if (!existing[0].contactName && contactName) patch.contactName = contactName;
-        if (Object.keys(patch).length > 0) {
-          await db.update(intelCompanies).set(patch).where(eq(intelCompanies.id, companyId));
-        }
-      } else {
-        // Create minimal stub
-        const inserted = await db
-          .insert(intelCompanies)
-          .values({
-            slug: companySlug,
-            name: contactName || companySlug,
-            category: "Unknown",
-            directory: "crypto",
-            description: "",
-            contactEmail: email,
-            contactName: contactName || null,
-            contactSource: "self_serve",
-          })
-          .returning({ id: intelCompanies.id });
-        companyId = inserted[0].id;
+      if (!company) {
+        res.status(404).json({
+          error:
+            "We could not find that company in the directory. Email info@coherencedaddy.com and we will help you get listed.",
+        });
+        return;
       }
 
-      // Ensure contact email is set before checkout (required by createCheckoutSession)
-      await db
-        .update(intelCompanies)
-        .set({ contactEmail: email, contactSource: "self_serve" })
-        .where(eq(intelCompanies.id, companyId));
+      // One paid listing per company: a second buyer would be charged for the
+      // same spot, and could be someone posing as the owner.
+      const [live] = await db
+        .select({ id: directoryListings.id })
+        .from(directoryListings)
+        .where(
+          and(
+            eq(directoryListings.companyId, company.id),
+            inArray(directoryListings.status, ["active", "past_due"]),
+          ),
+        )
+        .limit(1);
+      if (live) {
+        res.status(409).json({
+          error: "This company already has a paid listing. Email info@coherencedaddy.com to change it.",
+        });
+        return;
+      }
 
-      // Create Stripe Checkout session (inserts checkout_sent listing row)
-      const { url, listingId } = await svc.createCheckoutSession({ companyId, tier });
+      // Create Stripe Checkout session (inserts checkout_sent listing row,
+      // which holds the buyer's contact until and after payment)
+      const { url, listingId } = await svc.createCheckoutSession({
+        companyId: company.id,
+        tier,
+        contactEmail: email,
+        contactName,
+      });
 
       logger.info({ companySlug, tier, listingId }, "directory-listings: public enroll checkout created");
       res.json({ checkoutUrl: url, sessionId: listingId });
     } catch (err) {
       logger.error({ err }, "directory-listings: public enroll failed");
-      res.status(500).json({ error: (err as Error).message });
+      res.status(500).json({ error: "Sign-up failed. Please try again, or email info@coherencedaddy.com." });
     }
   });
 
@@ -427,6 +428,7 @@ async function handlePartnerStripeEvent(
         subscription?: string;
         invoice?: string;
         amount_total?: number;
+        customer_details?: { name?: string | null } | null;
         metadata?: Record<string, string>;
       };
       const partnerSlug = session.metadata?.partner_slug;
@@ -460,6 +462,17 @@ async function handlePartnerStripeEvent(
           isPaying: true,
           convertedAt: sql`now()`,
           updatedAt: sql`now()`,
+          // The partners site lists featured partners only, so paying lists the
+          // partner, after the current last one. SQL reads the row as it was:
+          // a redelivered event (same subscription) leaves the owner's later
+          // choice alone.
+          featured: sql`CASE WHEN ${partnerCompanies.stripeSubscriptionId} = ${session.subscription ?? null}
+            THEN ${partnerCompanies.featured} ELSE true END`,
+          featuredOrder: sql`CASE WHEN ${partnerCompanies.featured}
+              OR ${partnerCompanies.stripeSubscriptionId} = ${session.subscription ?? null}
+            THEN ${partnerCompanies.featuredOrder}
+            ELSE (SELECT COALESCE(MAX(f.featured_order), 0) + 1 FROM ${partnerCompanies} f
+                  WHERE f.company_id = ${partnerCompanies.companyId}) END`,
         })
         .where(eq(partnerCompanies.slug, partnerSlug));
 
@@ -483,6 +496,37 @@ async function handlePartnerStripeEvent(
             partnerDashboardUrl: dashUrl,
             partnerToken: partner.dashboardToken ?? undefined,
           });
+        }
+
+        if (partner) {
+          await sendAlert(
+            "partner_sale" as AlertType,
+            `New paying partner: ${cleanLine(partner.name)} (${partner.tier})`,
+            [
+              `Partner id: ${partner.id}`,
+              `Tier: ${partner.tier}`,
+              `Business (self-reported, unverified): ${cleanLine(partner.name)} (${partnerSlug})`,
+              `Contact (self-reported, unverified): ${cleanLine(partner.contactName) || "(no name)"} <${cleanLine(partner.contactEmail, 254) || "no email"}>`,
+              `Website (self-reported, unverified): ${cleanLine(partner.website, 254) || "none (the tracked /go link will not work until one is set)"}`,
+              `Stripe customer name: ${cleanLine(session.customer_details?.name) || "not sent"}`,
+              `Stripe customer id: ${session.customer ?? "none"}`,
+              "",
+              "The partner is now listed on the partners site. Review the listing and unfeature it on the partner's CRM tab if it should not be there.",
+            ].join("\n"),
+            { cooldownKey: `partner_sale:${partnerSlug}` },
+          );
+
+          // Not awaited: writing the pieces takes minutes and Stripe is waiting.
+          void import("../services/partner-fulfillment-crons.js")
+            .then((m) => m.runFirstMentionBatch(db, partner))
+            .catch((err) => logger.error({ err, partnerSlug }, "partner: first mention batch failed"));
+        } else {
+          await sendAlert(
+            "partner_fulfillment_failed" as AlertType,
+            `Partner payment with no partner row: ${partnerSlug}`,
+            `Checkout session ${session.id} was paid for partner slug "${partnerSlug}", which does not exist. Nothing was activated.`,
+            { cooldownKey: `partner_fulfillment_failed:${partnerSlug}` },
+          );
         }
       }
 

@@ -1,7 +1,7 @@
 import { randomUUID } from "crypto";
 import { and, count, desc, eq, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { contentItems, contentFeedback } from "@paperclipai/db";
+import { contentItems, contentFeedback, partnerCompanies } from "@paperclipai/db";
 import { getEmbedding } from "./intel-embeddings.js";
 import { logger } from "../middleware/logger.js";
 
@@ -11,7 +11,14 @@ import * as spark from "../content-templates/spark.js";
 import * as prism from "../content-templates/prism.js";
 import * as vanguard from "../content-templates/vanguard.js";
 import * as forge from "../content-templates/forge.js";
-import { getPartnerInjection } from "./partner-content.js";
+import * as sage from "../content-templates/sage.js";
+import {
+  businessPrompt,
+  getPartnerInjection,
+  partnerBrief,
+  withTrackedLink,
+  type BusinessBrief,
+} from "./partner-content.js";
 import { buildBrandSystemPromptBlock } from "./brand-personas.js";
 import { getAeoCta, pickBlueskyCta } from "./aeo-cta.js";
 import {
@@ -92,6 +99,7 @@ const PERSONALITIES: Record<string, {
   prism,
   vanguard,
   forge,
+  sage,
 };
 
 // ---------------------------------------------------------------------------
@@ -301,6 +309,12 @@ interface GenerateOpts {
   /** Partner Network attribution — set by partner:mentions:generate so the
    *  monthly per-partner mention quota can be counted against content_items. */
   partnerId?: string;
+  /** Facts about the one business this piece is for. When set they replace the
+   *  intel context and the rotation of other partners. */
+  facts?: string;
+  /** A paid mention of one business. Built from the partner row when
+   *  `partnerId` is set. */
+  business?: BusinessBrief;
 }
 
 interface ProducedText {
@@ -333,14 +347,30 @@ export function contentService(db: Db) {
     const companyId = opts.companyId || DEFAULT_COMPANY_ID;
     const platform = resolvePlatform(opts.contentType);
 
+    let business = opts.business;
+    if (!business && opts.partnerId && opts.contentType !== "strategy_doc") {
+      const [partner] = await db.select().from(partnerCompanies).where(eq(partnerCompanies.id, opts.partnerId));
+      // Without the facts the model writes about something else: fail instead.
+      if (!partner) throw new Error(`partner not found: ${opts.partnerId}`);
+      business = partnerBrief(partner, opts.contentType);
+    }
+
     const contextTopic = opts.contextQuery || opts.topic;
-    const context = await fetchContext(db, contextTopic);
-    const feedbackContext = await buildFeedbackContext(db, companyId, opts.personalityId, platform);
-    const partnerContext = await getPartnerInjection(db, opts.topic, opts.brand);
+    const context = opts.facts || business ? "" : await fetchContext(db, contextTopic);
+    const feedbackContext = business
+      ? ""
+      : await buildFeedbackContext(db, companyId, opts.personalityId, platform);
+    const partnerContext = business
+      ? ""
+      : opts.facts
+      ? `\n\n--- FACTS ---\n${opts.facts}\n--- END FACTS ---`
+      : await getPartnerInjection(db, opts.topic, opts.brand);
 
     const brandBlock = buildBrandSystemPromptBlock(opts.brand);
     const systemPrompt = personality.SYSTEM_PROMPT.replace("{CONTEXT}", context) + brandBlock;
-    const fullPrompt = `${systemPrompt}${feedbackContext}${partnerContext}\n\n${contentTypePrompt}\n\nTopic: ${opts.topic}`;
+    const fullPrompt = business
+      ? businessPrompt(business, opts.contentType)
+      : `${systemPrompt}${feedbackContext}${partnerContext}\n\n${contentTypePrompt}\n\nTopic: ${opts.topic}`;
 
     const generated = await callLlmGenerate(fullPrompt);
     const rawGeneratedText = generated.text;
@@ -355,7 +385,9 @@ export function contentService(db: Db) {
     );
 
     let generatedText = enforced;
-    if (opts.contentType === 'bluesky') {
+    if (business) {
+      // No house CTA on a paid mention: the one link is the business's own.
+    } else if (opts.contentType === 'bluesky') {
       // Rotate across product CTAs (directory, creditscore, affiliate, partners)
       // so audiences don't see the same suffix every post. Skip if the post is already
       // close to the limit — preserving the LLM's organic close beats jamming a CTA in.
@@ -381,6 +413,7 @@ export function contentService(db: Db) {
     if (generatedText.length > charLimit) {
       generatedText = smartTruncate(generatedText, charLimit);
     }
+    generatedText = withTrackedLink(generatedText, business?.link ?? null, charLimit);
 
     return { text: generatedText, charLimit, platform, companyId, model: attributedModel(generated) };
   }
@@ -650,6 +683,7 @@ export function contentService(db: Db) {
       contextQuery: row.contextQuery ?? undefined,
       companyId: row.companyId,
       brand: row.brand ?? undefined,
+      partnerId: row.partnerId ?? undefined,
     });
 
     const charCount = newText.length;

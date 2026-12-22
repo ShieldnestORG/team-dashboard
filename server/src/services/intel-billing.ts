@@ -8,6 +8,7 @@ import {
   intelUsageMeter,
 } from "@paperclipai/db";
 import { sendTransactional } from "./email-templates.js";
+import { sendAlert, type AlertType } from "./alerting.js";
 import { logger } from "../middleware/logger.js";
 import { linkStripeCustomerToAccount } from "./customer-account-linker.js";
 import {
@@ -126,13 +127,38 @@ export function generateApiKey(): { raw: string; prefix: string; hash: string } 
 // SMTP welcome email — thin wrapper around sendTransactional
 // ---------------------------------------------------------------------------
 
-async function sendWelcomeEmail(email: string, rawKey: string, planName: string): Promise<void> {
-  await sendTransactional("intel-welcome", email, {
-    recipientEmail: email,
-    apiKey: rawKey,
-    planName,
-    docsUrl: "https://api.coherencedaddy.com/docs",
-  });
+// The raw key exists only here (the database keeps its hash), so a mail that
+// does not go out leaves a paying buyer with no key: a person has to hear of it.
+async function sendWelcomeEmail(
+  email: string,
+  rawKey: string,
+  planName: string,
+  sessionId: string,
+): Promise<void> {
+  let delivered = false;
+  try {
+    delivered = await sendTransactional("intel-welcome", email, {
+      recipientEmail: email,
+      apiKey: rawKey,
+      planName,
+    });
+  } catch (err) {
+    logger.error({ err, sessionId }, "intel-billing: key email threw");
+  }
+  if (delivered) return;
+  await sendAlert(
+    "intel_key_email_failed" as AlertType,
+    `Intel API key email not delivered (${planName})`,
+    [
+      `A paying buyer did not get their API key.`,
+      `Buyer: ${email}`,
+      `Plan: ${planName}`,
+      `Checkout session: ${sessionId}`,
+      "",
+      "The key cannot be sent again (only its hash is stored). Contact the buyer: revoke that key and issue a new one by hand, or refund.",
+    ].join("\n"),
+    { cooldownKey: `intel_key_email_failed:${sessionId}` },
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -172,11 +198,11 @@ export function intelBillingService(db: Db) {
     const successUrl =
       args.successUrl ||
       process.env.INTEL_BILLING_SUCCESS_URL ||
-      "https://dashboard.coherencedaddy.com/billing/success?session_id={CHECKOUT_SESSION_ID}";
+      "https://api.coherencedaddy.com/billing/success?session_id={CHECKOUT_SESSION_ID}";
     const cancelUrl =
       args.cancelUrl ||
       process.env.INTEL_BILLING_CANCEL_URL ||
-      "https://dashboard.coherencedaddy.com/intel/pricing";
+      "https://api.coherencedaddy.com/intel/pricing";
 
     const body: Record<string, unknown> = {
       mode: "subscription",
@@ -345,7 +371,7 @@ export function intelBillingService(db: Db) {
       throw err;
     }
 
-    await sendWelcomeEmail(email, raw, plan.name);
+    await sendWelcomeEmail(email, raw, plan.name, session.id);
 
     return { apiKeyId: inserted[0].id, rawKey: raw };
   }

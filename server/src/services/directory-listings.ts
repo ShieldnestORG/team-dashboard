@@ -16,6 +16,8 @@ import {
   type StripeSubscriptionPeriodLike,
 } from "./stripe-shapes.js";
 import { sendTransactional } from "./email-templates.js";
+import { sendAlert, type AlertType } from "./alerting.js";
+import { cleanLine } from "./public-signup-input.js";
 
 // ---------------------------------------------------------------------------
 // Listing tiers — prices are in cents/month. Stripe price IDs resolved via env.
@@ -140,7 +142,7 @@ export function directoryListingsService(db: Db) {
           id, company_id, tier, status, monthly_price_cents,
           current_period_end, last_outreach_at, started_at, checkout_url
         FROM directory_listings
-        ORDER BY company_id, created_at DESC
+        ORDER BY company_id, (status IN ('active', 'past_due')) DESC, created_at DESC
       )
       SELECT
         c.id, c.slug, c.name, c.category, c.directory,
@@ -188,7 +190,7 @@ export function directoryListingsService(db: Db) {
       WITH latest_listings AS (
         SELECT DISTINCT ON (company_id) id, company_id, status
         FROM directory_listings
-        ORDER BY company_id, created_at DESC
+        ORDER BY company_id, (status IN ('active', 'past_due')) DESC, created_at DESC
       )
       SELECT COUNT(*)::int AS total
       FROM intel_companies c
@@ -270,7 +272,7 @@ export function directoryListingsService(db: Db) {
       WITH latest_listings AS (
         SELECT DISTINCT ON (company_id) status, monthly_price_cents
         FROM directory_listings
-        ORDER BY company_id, created_at DESC
+        ORDER BY company_id, (status IN ('active', 'past_due')) DESC, created_at DESC
       )
       SELECT status, COUNT(*)::int AS cnt,
              SUM(CASE WHEN status = 'active' THEN monthly_price_cents ELSE 0 END)::int AS mrr
@@ -353,6 +355,10 @@ export function directoryListingsService(db: Db) {
   async function createCheckoutSession(args: {
     companyId: number;
     tier: ListingTierSlug;
+    // The buyer as typed on the public form. Stored on the listing, never on
+    // the company row. Without it (admin checkout) the company's contact is used.
+    contactEmail?: string;
+    contactName?: string;
   }): Promise<{ url: string; listingId: number }> {
     if (!stripeConfigured()) {
       throw new Error("STRIPE_SECRET_KEY not configured");
@@ -371,7 +377,9 @@ export function directoryListingsService(db: Db) {
       .limit(1);
     if (company.length === 0) throw new Error(`Company ${args.companyId} not found`);
     const c = company[0];
-    if (!c.contactEmail) {
+    const contactEmail = args.contactEmail || c.contactEmail;
+    const contactName = args.contactEmail ? args.contactName || null : c.contactName;
+    if (!contactEmail) {
       throw new Error("Company has no contact_email — add contact first");
     }
 
@@ -389,7 +397,7 @@ export function directoryListingsService(db: Db) {
         mode: "subscription",
         "line_items[0][price]": priceId,
         "line_items[0][quantity]": 1,
-        customer_email: c.contactEmail,
+        customer_email: contactEmail,
         success_url: successUrl,
         cancel_url: cancelUrl,
         "metadata[company_id]": String(args.companyId),
@@ -410,6 +418,8 @@ export function directoryListingsService(db: Db) {
         stripeCheckoutSessionId: session.id,
         stripePriceId: priceId,
         checkoutUrl: session.url,
+        contactEmail,
+        contactName,
       })
       .returning({ id: directoryListings.id });
 
@@ -589,6 +599,8 @@ export function directoryListingsService(db: Db) {
           id: string;
           customer?: string;
           subscription?: string;
+          customer_email?: string | null;
+          customer_details?: { email?: string | null; name?: string | null } | null;
           metadata?: Record<string, string>;
         };
         if (session.metadata?.source !== "directory_listings") return;
@@ -616,10 +628,17 @@ export function directoryListingsService(db: Db) {
             logger.warn({ err }, "directory-listings: subscription fetch failed");
           }
         }
+        // The listing's own contact; a row without one (made before migration
+        // 0160) takes what Stripe collected. Never the public company row.
+        const contactEmail =
+          listing.contactEmail ?? session.customer_details?.email ?? session.customer_email ?? null;
+        const contactName = listing.contactName ?? session.customer_details?.name ?? null;
         await db
           .update(directoryListings)
           .set({
             status: "active",
+            contactEmail,
+            contactName,
             stripeCustomerId: session.customer ?? listing.stripeCustomerId,
             stripeSubscriptionId: session.subscription ?? listing.stripeSubscriptionId,
             startedAt: new Date(),
@@ -635,7 +654,6 @@ export function directoryListingsService(db: Db) {
           payload: { type: event.type, subscription: session.subscription },
         });
 
-        // Send welcome email if we have a contact email
         {
           const company = await db
             .select()
@@ -643,17 +661,35 @@ export function directoryListingsService(db: Db) {
             .where(eq(intelCompanies.id, listing.companyId))
             .limit(1);
           const c = company[0];
-          if (c?.contactEmail) {
-            const tierLabel = listing.tier.charAt(0).toUpperCase() + listing.tier.slice(1);
-            await sendTransactional("directory-welcome", c.contactEmail, {
-              recipientEmail: c.contactEmail,
-              recipientName: c.contactName ?? undefined,
+          const tierLabel = listing.tier.charAt(0).toUpperCase() + listing.tier.slice(1);
+          if (c && contactEmail) {
+            await sendTransactional("directory-welcome", contactEmail, {
+              recipientEmail: contactEmail,
+              recipientName: contactName ?? undefined,
               companyName: c.name,
               listingTier: tierLabel,
               directoryUrl: `https://directory.coherencedaddy.com`,
-              dashboardUrl: `https://coherencedaddy.com/intel`,
+              dashboardUrl: `https://coherencedaddy.com/directory-pricing`,
             });
           }
+          // Anyone can buy a listing for any company, and the badge shows as
+          // soon as payment lands: a person has to check who bought it.
+          await sendAlert(
+            "directory_listing_sale" as AlertType,
+            `Paid directory listing #${listing.id}: ${c?.name ?? `company ${listing.companyId}`} (${tierLabel})`,
+            [
+              `Company: ${c?.name ?? "not found"} (${c?.slug ?? "?"})`,
+              `Tier: ${tierLabel}`,
+              `Listing id: ${listing.id}`,
+              `Buyer (self-reported, unverified): ${cleanLine(contactName) || "(no name)"} <${cleanLine(contactEmail, 254) || "no email"}>`,
+              `Stripe customer name: ${cleanLine(session.customer_details?.name) || "not sent"}`,
+              `Stripe customer id: ${session.customer ?? "none"}`,
+              `Subscription: ${session.subscription ?? "none"}`,
+              "",
+              "Check that this buyer owns this company before the badge is trusted. If not, cancel the listing in the admin Directory Listings page.",
+            ].join("\n"),
+            { cooldownKey: `directory_listing_sale:${listing.id}` },
+          );
         }
         break;
       }

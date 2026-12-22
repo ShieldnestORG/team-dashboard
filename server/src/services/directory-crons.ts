@@ -7,6 +7,7 @@ import type { Db } from "@paperclipai/db";
 import { directoryListings, directoryListingEvents, intelCompanies } from "@paperclipai/db";
 import { registerCronJob } from "./cron-registry.js";
 import { contentService } from "./content.js";
+import { businessBrief } from "./partner-content.js";
 import { logger } from "../middleware/logger.js";
 
 const COMPANY_ID =
@@ -74,6 +75,8 @@ async function generateDirectoryMentions(db: Db): Promise<void> {
       tier: directoryListings.tier,
       companyId: directoryListings.companyId,
       companyName: intelCompanies.name,
+      description: intelCompanies.description,
+      website: intelCompanies.website,
     })
     .from(directoryListings)
     .leftJoin(intelCompanies, eq(directoryListings.companyId, intelCompanies.id))
@@ -98,6 +101,11 @@ async function generateDirectoryMentions(db: Db): Promise<void> {
           contentType: agent.contentType,
           topic: `${listing.companyName} — spotlight for directory listing`,
           companyId: COMPANY_ID,
+          business: businessBrief({
+            name: listing.companyName,
+            description: listing.description,
+            website: listing.website,
+          }),
         });
         await db.insert(directoryListingEvents).values({
           listingId: listing.listingId,

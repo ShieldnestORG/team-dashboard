@@ -4,18 +4,22 @@
 // and biweekly Sage strategy docs for Premium partners.
 // ---------------------------------------------------------------------------
 
-import { eq, inArray, sql, and, gte } from "drizzle-orm";
+import { eq, inArray, sql, and } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { partnerCompanies } from "@paperclipai/db";
 import { registerCronJob } from "./cron-registry.js";
 import { contentService } from "./content.js";
+import { sendTransactional } from "./email-templates.js";
+import { sendAlert, type AlertType } from "./alerting.js";
+import { partnerActivity } from "./partner-reports.js";
+import { trackPartnerMention } from "./partner-content.js";
 import { logger } from "../middleware/logger.js";
 
 const COMPANY_ID =
   process.env.TEAM_DASHBOARD_COMPANY_ID || "8365d8c2-ea73-4c04-af78-a7db3ee7ecd4";
 
 // Monthly mention quotas per tier (matches partner-network-prd.md).
-const TIER_QUOTA: Record<string, number> = {
+export const TIER_QUOTA: Record<string, number> = {
   proof: 2,
   performance: 8,
   premium: 20,
@@ -23,7 +27,7 @@ const TIER_QUOTA: Record<string, number> = {
 
 // Content plan per tier: ordered list of { personality, contentType }.
 // Slice to quota minus already-generated count.
-const TIER_CONTENT_PLAN: Record<string, Array<{ personality: string; contentType: string; ownerAgent: string }>> = {
+export const TIER_CONTENT_PLAN: Record<string, Array<{ personality: string; contentType: string; ownerAgent: string }>> = {
   proof: [
     { personality: "cipher", contentType: "blog_post", ownerAgent: "cipher" },
     { personality: "spark", contentType: "discord", ownerAgent: "spark" },
@@ -57,11 +61,13 @@ const TIER_CONTENT_PLAN: Record<string, Array<{ personality: string; contentType
     { personality: "spark", contentType: "bluesky", ownerAgent: "spark" },
     { personality: "spark", contentType: "discord", ownerAgent: "spark" },
     { personality: "spark", contentType: "bluesky", ownerAgent: "spark" },
-    // Slots 19–20 reserved for Sage strategy doc (separate cron).
+    // The Sage strategy doc (separate cron) is sold on top of the 20 mentions.
+    { personality: "cipher", contentType: "blog_post", ownerAgent: "cipher" },
+    { personality: "blaze", contentType: "tweet", ownerAgent: "blaze" },
   ],
 };
 
-async function getMentionsThisMonth(db: Db, partnerId: string): Promise<number> {
+async function getMentionsThisMonth(db: Db, partnerId: string, onlyPublished: boolean): Promise<number> {
   const startOfMonth = new Date();
   startOfMonth.setDate(1);
   startOfMonth.setHours(0, 0, 0, 0);
@@ -69,10 +75,79 @@ async function getMentionsThisMonth(db: Db, partnerId: string): Promise<number> 
     SELECT COUNT(*)::int AS cnt
     FROM content_items
     WHERE partner_id = ${partnerId}::uuid
+      AND content_type <> 'strategy_doc'
       AND created_at >= ${startOfMonth.toISOString()}
+      ${onlyPublished ? sql`AND status = 'published'` : sql``}
   `);
   const rows = result as unknown as Array<{ cnt: number }>;
   return rows[0]?.cnt ?? 0;
+}
+
+type Partner = typeof partnerCompanies.$inferSelect;
+
+/** Makes what is still missing from this month's quota. A draft nobody
+ *  published is not a delivered mention, so only published items count. */
+async function generateMentionsForPartner(db: Db, partner: Partner): Promise<void> {
+  const quota = TIER_QUOTA[partner.tier] ?? 0;
+  if (quota === 0) return;
+
+  const published = await getMentionsThisMonth(db, partner.id, true);
+  const toGenerate = (TIER_CONTENT_PLAN[partner.tier] ?? []).slice(published, quota);
+  if (toGenerate.length === 0) return;
+
+  const failures: string[] = [];
+  for (const item of toGenerate) {
+    try {
+      await contentService(db).generate({
+        personalityId: item.personality,
+        contentType: item.contentType,
+        topic: `${partner.name} — ${partner.industry === "Unknown" ? "" : `${partner.industry} `}partner spotlight`,
+        companyId: COMPANY_ID,
+        partnerId: partner.id,
+      });
+      await trackPartnerMention(db, partner.slug);
+    } catch (err) {
+      failures.push(errorKind(err));
+      logger.error(
+        { err, partnerId: partner.id, personality: item.personality },
+        "partner:mentions — generation failed",
+      );
+    }
+  }
+
+  if (failures.length > 0 && partner.isPaying) {
+    await alertUndelivered(
+      partner,
+      "content mentions",
+      `${failures.length} of ${toGenerate.length} pieces failed (${[...new Set(failures)].join(", ")})`,
+    );
+  }
+  logger.info(
+    { partnerId: partner.id, tier: partner.tier, generated: toGenerate.length - failures.length },
+    "partner:mentions — batch complete",
+  );
+}
+
+async function mentionsBatchFailed(partner: Partner, err: unknown): Promise<void> {
+  logger.error({ err, partnerId: partner.id }, "partner:mentions — batch failed");
+  if (partner.isPaying) await alertUndelivered(partner, "content mentions", `batch failed (${errorKind(err)})`);
+}
+
+const firstBatchRunning = new Set<string>();
+
+/** The first month's mentions, on activation rather than on the next 1st. */
+export async function runFirstMentionBatch(db: Db, partner: Partner): Promise<void> {
+  if (firstBatchRunning.has(partner.id)) return;
+  firstBatchRunning.add(partner.id);
+  try {
+    // A redelivered payment event must not make a second batch.
+    if ((await getMentionsThisMonth(db, partner.id, false)) > 0) return;
+    await generateMentionsForPartner(db, partner);
+  } catch (err) {
+    await mentionsBatchFailed(partner, err);
+  } finally {
+    firstBatchRunning.delete(partner.id);
+  }
 }
 
 async function generatePartnerMentions(db: Db): Promise<void> {
@@ -87,43 +162,38 @@ async function generatePartnerMentions(db: Db): Promise<void> {
     );
 
   for (const partner of activePartners) {
-    const quota = TIER_QUOTA[partner.tier] ?? 0;
-    if (quota === 0) continue;
-
-    const generated = await getMentionsThisMonth(db, partner.id);
-    const remaining = quota - generated;
-    if (remaining <= 0) continue;
-
-    const plan = TIER_CONTENT_PLAN[partner.tier] ?? [];
-    const toGenerate = plan.slice(generated, generated + remaining);
-
-    for (const item of toGenerate) {
-      try {
-        const svc = contentService(db);
-        await svc.generate({
-          personalityId: item.personality,
-          contentType: item.contentType,
-          topic: `${partner.name} — ${partner.industry} partner spotlight`,
-          companyId: COMPANY_ID,
-          partnerId: partner.id,
-        });
-      } catch (err) {
-        logger.error(
-          { err, partnerId: partner.id, personality: item.personality },
-          "partner:mentions — generation failed",
-        );
-      }
+    try {
+      await generateMentionsForPartner(db, partner);
+    } catch (err) {
+      await mentionsBatchFailed(partner, err);
     }
-
-    logger.info(
-      { partnerId: partner.id, tier: partner.tier, generated: toGenerate.length },
-      "partner:mentions — batch complete",
-    );
   }
 }
 
-// Sage strategy document for Premium partners — biweekly.
-// Logs to content_items with contentType "strategy_doc".
+// Owner alerts carry no raw error text (it can hold addresses, keys or SQL):
+// the error code or class only. The full error goes to the log.
+function errorKind(err: unknown): string {
+  const e = err as { code?: unknown; name?: unknown } | null;
+  const kind = typeof e?.code === "string" ? e.code : typeof e?.name === "string" ? e.name : "";
+  return /^[A-Za-z0-9_]{1,40}$/.test(kind) ? kind : "unknown";
+}
+
+async function alertUndelivered(
+  partner: { id: string; name: string },
+  what: "strategy document" | "content mentions",
+  reason: string,
+): Promise<void> {
+  await sendAlert(
+    "partner_fulfillment_failed" as AlertType,
+    `Partner not served: ${what} for ${partner.name}`,
+    [`Partner: ${partner.name}`, `Partner id: ${partner.id}`, `Missing: ${what}`, `Reason: ${reason}`].join("\n"),
+    { cooldownKey: `partner_fulfillment_failed:${what}:${partner.id}` },
+  );
+}
+
+// Sage strategy document for Premium partners — biweekly. Stored in
+// content_items (contentType "strategy_doc", never auto-published: it has no
+// social platform) and emailed to the partner.
 async function generatePremiumStrategyDocs(db: Db): Promise<void> {
   const premiumPartners = await db
     .select()
@@ -138,17 +208,46 @@ async function generatePremiumStrategyDocs(db: Db): Promise<void> {
 
   for (const partner of premiumPartners) {
     try {
-      const svc = contentService(db);
-      await svc.generate({
+      const until = new Date();
+      const since = new Date(until.getTime() - 14 * 24 * 60 * 60 * 1000);
+      const activity = await partnerActivity(db, partner, since, until);
+      const doc = await contentService(db).generate({
         personalityId: "sage",
         contentType: "strategy_doc",
-        topic: `AEO strategy review for ${partner.name} — ${partner.industry} — biweekly performance analysis and next-cycle content plan`,
+        topic: `Strategy review for ${partner.name}: the last 14 days and the next plan`,
         companyId: COMPANY_ID,
         partnerId: partner.id,
+        facts: [
+          `Business: ${partner.name}`,
+          `Industry: ${partner.industry}`,
+          `Location: ${partner.location ?? "not given"}`,
+          `Website: ${partner.website ?? "not given"}`,
+          `Description: ${partner.description ?? "not given"}`,
+          `Services: ${partner.services?.join(", ") || "not given"}`,
+          `Clicks in the last 14 days by source: ${activity.clickSources.map(([k, v]) => `${k} ${v}`).join(", ") || "none"}`,
+          `Published in the last 14 days (${activity.published.length}):`,
+          ...activity.published.map((line) => `- ${line}`),
+        ].join("\n"),
       });
-      logger.info({ partnerId: partner.id }, "partner:strategy-doc — generated for premium partner");
+
+      const email = partner.contactEmail?.trim();
+      if (!email) {
+        await alertUndelivered(partner, "strategy document", "the partner has no contact email");
+        continue;
+      }
+      const delivered = await sendTransactional("partner-strategy-doc", email, {
+        recipientEmail: email,
+        companyName: partner.name,
+        documentText: doc.content,
+      });
+      if (!delivered) {
+        await alertUndelivered(partner, "strategy document", `email not delivered (content item ${doc.contentId})`);
+        continue;
+      }
+      logger.info({ partnerId: partner.id }, "partner:strategy-doc — sent to premium partner");
     } catch (err) {
       logger.error({ err, partnerId: partner.id }, "partner:strategy-doc — failed");
+      await alertUndelivered(partner, "strategy document", `generation failed (${errorKind(err)})`);
     }
   }
 }

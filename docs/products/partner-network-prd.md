@@ -10,7 +10,8 @@ Every partner also gets a deployed microsite (`{slug}.coherencedaddy.com`) — a
 
 1. Discovery — storefront entry points: nav link ("Partners"), footer link, Products Grid card on coherencedaddy.com.
 2. Pricing page — `coherencedaddy.com/partners-pricing` (lives in **coherencedaddy-landing**, modeled on `/directory-pricing`). Shows the three tiers + inline enrollment form.
-3. Enrollment — form POSTs to `/api/partners/public/enroll` (proxied via `vercel.json` to `api.coherencedaddy.com`). Backend creates a `partner_companies` row with `status='pending_payment'` and returns a Stripe Checkout URL.
+3. Enrollment — form POSTs to `/api/partners/public/enroll` (proxied via `vercel.json` to `api.coherencedaddy.com`). Backend creates a `partner_companies` row with `status='pending_payment'` and returns a Stripe Checkout URL. This route and the directory enroll share `authRateLimit` (20 a minute per IP, one
+   counter with sign-in and shop sharers) and answer failures with a generic message (audit PDS-11, 2026-12-22).
 4. Stripe Checkout — partner completes payment.
 5. Activation — shared partner webhook (`handlePartnerStripeEvent` in [server/src/routes/directory-listings.ts](../../server/src/routes/directory-listings.ts)) flips `status='active'`, sends the `partner-welcome` email containing the dashboard magic link, and kicks off microsite deployment.
 6. Landing — partner is redirected to `/partner-dashboard/{slug}?token={dashboardToken}`.
@@ -25,7 +26,10 @@ checkout lands on the same `/partner-dashboard/{slug}?token=…` page (it used t
 and it refuses a tier other than proof, performance or premium instead of billing it as Proof.
 
 The admin partner page's CRM tab has a **Public listing** card for `featured`, `featuredOrder`, `tagline` and `logoUrl`
-(saved through `PUT /api/partners/:slug`). Paying never sets `featured`; someone sets it here. The card sends only the
+(saved through `PUT /api/partners/:slug`). Since 2026-12-22 (audit PDS-07) a first payment sets `featured=true` with
+`featuredOrder` = current highest + 1 (a partner already featured keeps its order; a redelivered event for the same
+subscription changes neither), and sends the owner a `partner_sale` alert to review the listing. Until then paying never
+set `featured`, so a paying partner was not on the partners site. The card sends only the
 fields the person changed and refills the others when the partner row changes (onboarding writes `tagline` in the
 background). `featuredOrder` is an `integer` column: the PUT refuses values outside its range with a 400.
 
@@ -68,7 +72,7 @@ The marketing/directory landing at `partners.coherencedaddy.com` (featured partn
 |------|-----------------|---------|
 | Proof | 2 | Cipher (1 blog) + Spark (1 community) |
 | Performance | 8 | Cipher (3 blog/LinkedIn) + Blaze (3 Twitter) + Spark (2 Discord/Bluesky) |
-| Premium | 20 | Cipher (8) + Blaze (6) + Spark (4) + Sage (2 strategy docs) |
+| Premium | 20 | Cipher (9) + Blaze (7) + Spark (4). The Sage strategy docs are on top (until 2026-12-22 they were counted inside the 20, so 18 mentions were made) |
 
 ---
 
@@ -123,6 +127,45 @@ partnerStrategyDocs
 
 ---
 
+## Monthly report (2026-12-22, audit PDS-04)
+
+`reports:partner-metrics` (1st, 08:00) mails every `active`, `isPaying` partner last calendar month's (UTC) own numbers:
+clicks by source (agents excluded), content published (mentions and microsite posts), dashboard link
+(`partner-monthly-report` template, no owner copy: it carries the token). The owner gets one `partner_metrics_report`
+alert: the combined summary plus who was skipped (no contact email) or not delivered. Before this only the owner got a
+report, under `service_down`, and its HTML arrived as source code. Comped partners get none.
+
+---
+
+## Premium strategy document (2026-12-22, audit PDS-03)
+
+`partner:strategy-doc:premium` (1st and 15th, 08:00) writes a `sage` / `strategy_doc` content item from the partner's
+profile and last 14 days (clicks, published pieces) and emails it to the partner (`partner-strategy-doc`, owner BCC).
+No person reviews it first. No contact email, a failed generation or an undelivered mail alerts the owner
+(`partner_fulfillment_failed`). It does not count against the mention quota. Before this the job failed every run
+(no such personality or content type).
+
+---
+
+## What a mention is written from (2026-12-22)
+
+A partner mention uses a neutral brief, not the writer personas' prompts: name, description, location, services,
+industry, website (`partnerBrief`, `services/partner-content.ts`). No intel context, house CTA or other partners. A
+partner with a website gets `https://coherencedaddy.com/go/<slug>?src=<channel>` in the text, put there by code.
+Directory mentions use the company's name, description and website. Before this the model got only name and industry.
+A self-serve partner has no description unless onboarding ran (public sign-up does not run it).
+
+---
+
+## When mentions are written (2026-12-22, audit PDS-08)
+
+A paid activation starts the first month's batch at once (in the background, skipped if the partner already has pieces
+this month); the 1st-of-month job covers later months. Only **published** pieces count toward the quota, so unpublished
+drafts no longer use it up. Failures for a paying partner alert the owner (`partner_fulfillment_failed`). A partner who
+activates on the 1st before 10:00 UTC gets a second set of drafts from the monthly job unless the first set was published.
+
+---
+
 ## Fulfillment Deliverable Matrix
 
 ```
@@ -130,7 +173,7 @@ Tier     | Cipher | Blaze | Spark | Sage  | Bridge | Pixel
 ---------|--------|-------|-------|-------|--------|------
 Proof    | 1/mo   |  -    | 1/mo  |  -    | 1x     |  -
 Perform. | 3/mo   | 3/mo  | 2/mo  |  -    | 1x     |  -
-Premium  | 8/mo   | 6/mo  | 4/mo  | 2/mo  | 1x     | 1x
+Premium  | 9/mo   | 7/mo  | 4/mo  | 2/mo  | 1x     | 1x
 ```
 
 ---

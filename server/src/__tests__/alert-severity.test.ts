@@ -25,4 +25,17 @@ describe("alertSeverity routing", () => {
       expect(alertSeverity(type)).toBe("critical");
     }
   });
+
+  it("a sale or a failed paid fulfilment emails at once; the stand-in for the old owner BCC waits for the recap", () => {
+    for (const type of [
+      "partner_sale",
+      "directory_listing_sale",
+      "partner_fulfillment_failed",
+      "intel_key_email_failed",
+      "partner_metrics_report",
+    ] as const) {
+      expect(alertSeverity(type)).toBe("critical");
+    }
+    expect(alertSeverity("customer_email_sent")).toBe("routine");
+  });
 });

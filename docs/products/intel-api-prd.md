@@ -79,6 +79,36 @@ Intel API is included in the **AEO Scale** bundle and **All-Inclusive** package.
 
 ---
 
+## Owner copies of transactional mail (2026-12-22)
+
+`sendTransactional` (`services/email-templates.ts`) no longer BCCs `ALERT_EMAIL_TO` on every template. The
+`OWNER_COPY` table there sets each one: `bcc` (no credential in the mail) or `notice` (the owner gets a
+`customer_email_sent` alert with the template and recipient only). `notice`: `intel-welcome` (raw API key),
+`partner-welcome` (dashboard token), `affiliate-reset-password` (reset link), `checkout-reminder`,
+`renewal-reminder`. Copies of these already sent to the owner inbox still hold live keys and tokens.
+
+---
+
+## Key email links (2026-12-22, audit PDS-09)
+
+The key email lists only endpoints `routes/intel.ts` serves (companies, search, company, price history, company news)
+and links to `https://api.coherencedaddy.com/intel/pricing`. There is no public API docs page: the old
+`api.coherencedaddy.com/docs` button had no route behind it. Plan changes and cancellations are by email to
+info@coherencedaddy.com.
+
+---
+
+## After checkout (2026-12-22, audit PDS-13)
+
+- Return addresses default to `https://api.coherencedaddy.com/billing/success?session_id={CHECKOUT_SESSION_ID}` and
+  `https://api.coherencedaddy.com/intel/pricing` (both public pages of this app). `INTEL_BILLING_SUCCESS_URL` /
+  `INTEL_BILLING_CANCEL_URL` override them. The old default host, `dashboard.coherencedaddy.com`, does not resolve.
+- The key is emailed once and only its hash is stored. If that mail is not delivered the owner gets an
+  `intel_key_email_failed` alert (buyer, plan, session; never the key). There is no re-issue path: a person revokes and
+  issues a key by hand, or refunds.
+
+---
+
 ## Upsell / Cross-Sell
 
 - Free tier users hitting quota limit → upgrade prompt inline in API response headers (`X-Quota-Remaining`, `X-Upgrade-URL`)

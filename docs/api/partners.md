@@ -498,6 +498,24 @@ required. Up to 200 partners, by `featuredOrder` (was 20 until 2026-12-13).
 
 ---
 
+## Public sign-up and activation
+
+### POST /api/partners/public/enroll
+
+No auth. Body `{ businessName, email, tier: "proof"|"performance"|"premium", contactName?, websiteUrl?, slug?, industry? }`.
+Answers `{ checkoutUrl, sessionId, slug }`. Limited to 20 a minute per IP (`429 { "error": "Too many authentication
+attempts." }`). A server-side failure or a tier with no price answers `{ "error": "Sign-up failed. Please try again, or
+email info@coherencedaddy.com." }` (400, 500 or 503).
+
+### What a paid checkout does (`checkout.session.completed`)
+
+- `status=active`, `isPaying=true`.
+- **Listed on the partners site:** `featured=true` and `featuredOrder` = current highest + 1, unless already featured.
+  A redelivered event for the same subscription leaves a later manual change alone.
+- Welcome mail to the partner. Owner alert `partner_sale` (name, tier, contact, website) to review the listing.
+
+---
+
 ## Site Management Endpoints
 
 All site management endpoints are authenticated and scoped to `/api/partners/:slug/site/`.
