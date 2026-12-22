@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isIP } from "node:net";
 import { Router } from "express";
 import { eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
@@ -106,7 +107,10 @@ export type AuditResult = {
     freshness: { score: number; max: 15; issues: string[] };
     technical: { score: number; max: 15; issues: string[] };
   };
-  competitors: Array<{ domain: string; score: number }>;
+  // score is null until the competitor has had a real audit of its own
+  // (scoreCompetitors below). It is never an invented number: until
+  // 2026-12-22 this was a random number between 55 and 84 (audit finding SS-2).
+  competitors: Array<{ domain: string; score: number | null }>;
   recommendations: Array<{ priority: "high" | "medium" | "low"; title: string; impact: string }>;
   // Number of pages successfully scraped by Firecrawl. Persistence layers
   // gate on this — pagesScraped===0 means the crawler failed and the
@@ -345,6 +349,7 @@ async function fcMap(url: string): Promise<string[]> {
 
 async function fcSearch(
   query: string,
+  limit = 3,
 ): Promise<Array<{ url: string; title: string }>> {
   let res: Response;
   try {
@@ -354,7 +359,7 @@ async function fcSearch(
         "Content-Type": "application/json",
         Authorization: `Bearer ${FIRECRAWL_API_KEY}`,
       },
-      body: JSON.stringify({ query, limit: 3 }),
+      body: JSON.stringify({ query, limit }),
       signal: AbortSignal.timeout(20_000),
     });
   } catch (err) {
@@ -557,12 +562,61 @@ async function runLiveCrawlerCheck(
   };
 }
 
+// ── Competitor list ──────────────────────────────────────────────────────────
+
+// Hosts a "<domain> competitors OR alternatives" search returns that are
+// places to read ABOUT competitors, not competitors themselves.
+const NON_COMPETITOR_HOSTS = [
+  "reddit.com", "youtube.com", "wikipedia.org", "linkedin.com", "facebook.com",
+  "x.com", "twitter.com", "instagram.com", "tiktok.com", "quora.com", "medium.com",
+  "g2.com", "capterra.com", "trustpilot.com", "alternativeto.net", "producthunt.com",
+  "similarweb.com", "semrush.com", "crunchbase.com", "yelp.com", "google.com",
+];
+
+function hostMatches(host: string, base: string): boolean {
+  return host === base || host.endsWith(`.${base}`);
+}
+
+export const MAX_COMPETITORS = 5;
+
+// Turns search results into a list of competitor domains: real hostnames only
+// (a result with no parsable URL is dropped, never shown under its title),
+// not the audited site itself, not a review or social site, no duplicates.
+export function pickCompetitorDomains(
+  results: Array<{ url: string }>,
+  ownDomain: string,
+  max = MAX_COMPETITORS,
+): string[] {
+  const own = ownDomain.toLowerCase().replace(/^www\./, "");
+  const out: string[] = [];
+  for (const r of results) {
+    let host: string;
+    try {
+      host = new URL(r.url).hostname.toLowerCase().replace(/^www\./, "");
+    } catch {
+      continue;
+    }
+    if (!host || !host.includes(".")) continue;
+    // A bare IP address is never a competitor's site, and must never be audited.
+    if (isIP(host.replace(/^\[|\]$/g, "")) !== 0) continue;
+    if (hostMatches(host, own) || hostMatches(own, host)) continue;
+    if (NON_COMPETITOR_HOSTS.some((h) => hostMatches(host, h))) continue;
+    if (out.includes(host)) continue;
+    out.push(host);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
 // ── Audit pipeline ────────────────────────────────────────────────────────────
 
 export async function runAudit(
   url: string,
   emit: (event: SSEEvent) => void,
   isCancelled: () => boolean,
+  // skipCompetitors: used when auditing a competitor itself, so one audit
+  // does not fan out into a search and audit of that competitor's competitors.
+  opts: { skipCompetitors?: boolean } = {},
 ): Promise<void> {
   const parsed = new URL(url);
   const domain = parsed.hostname;
@@ -915,17 +969,16 @@ export async function runAudit(
   // Search failures are non-fatal: emit an empty array and let the
   // storefront hide the section. NEVER fall back to fake alt1/alt2/alt3
   // domains — that's worse than no data because customers think it's real.
-  emit({ type: "step", label: "Finding competitors..." });
-  let competitors: Array<{ domain: string; score: number }> = [];
+  let competitors: Array<{ domain: string; score: number | null }> = [];
+  if (!opts.skipCompetitors) {
   try {
-    const searchResults = await fcSearch(`${domain} competitors OR alternatives`);
-    competitors = searchResults.map((r) => {
-      try {
-        return { domain: new URL(r.url).hostname, score: Math.floor(Math.random() * 30) + 55 };
-      } catch {
-        return { domain: r.title, score: Math.floor(Math.random() * 30) + 55 };
-      }
-    });
+    emit({ type: "step", label: "Finding competitors..." });
+    // Ask for more results than we keep: review and social sites are dropped.
+    const searchResults = await fcSearch(`${domain} competitors OR alternatives`, 10);
+    competitors = pickCompetitorDomains(searchResults, domain).map((d) => ({
+      domain: d,
+      score: null,
+    }));
     emit({
       type: "step",
       label: "Finding competitors...",
@@ -944,6 +997,7 @@ export async function runAudit(
     } else {
       throw err;
     }
+  }
   }
 
   if (isCancelled()) return;
@@ -1126,6 +1180,48 @@ export async function runAudit(
   };
 
   emit({ type: "complete", result });
+}
+
+// ── Real competitor scores ───────────────────────────────────────────────────
+
+type AuditOnce = (url: string) => Promise<AuditResult | null>;
+
+async function auditCompetitorOnce(url: string): Promise<AuditResult | null> {
+  let result: AuditResult | null = null;
+  try {
+    // The domain came from a web search, not from us: refuse anything that
+    // resolves to a private or internal address before any fetch or crawl.
+    await assertPublicHttpUrl(url);
+    await runAudit(
+      url,
+      (ev) => {
+        if (ev.type === "complete") result = ev.result;
+      },
+      () => false,
+      { skipCompetitors: true },
+    );
+  } catch (err) {
+    logger.warn({ url, errorMessage: (err as Error).message }, "audit: competitor audit failed");
+    return null;
+  }
+  return result;
+}
+
+// Gives each competitor the score of a real audit of its own site, run through
+// the same pipeline as the customer's. A competitor whose audit fails, or whose
+// crawl came back empty, keeps score null: it is listed, never given a number.
+// One at a time on purpose (each audit is several crawler calls).
+export async function scoreCompetitors(
+  domains: string[],
+  auditOnce: AuditOnce = auditCompetitorOnce,
+): Promise<Array<{ domain: string; score: number | null }>> {
+  const out: Array<{ domain: string; score: number | null }> = [];
+  for (const domain of domains.slice(0, MAX_COMPETITORS)) {
+    const result = await auditOnce(`https://${domain}`);
+    const real = result !== null && result.pagesScraped > 0 && Number.isFinite(result.score);
+    out.push({ domain, score: real ? result.score : null });
+  }
+  return out;
 }
 
 // ── Health probe ──────────────────────────────────────────────────────────────
