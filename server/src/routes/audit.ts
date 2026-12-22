@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isIP } from "node:net";
 import { Router } from "express";
 import { eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
@@ -596,6 +597,8 @@ export function pickCompetitorDomains(
       continue;
     }
     if (!host || !host.includes(".")) continue;
+    // A bare IP address is never a competitor's site, and must never be audited.
+    if (isIP(host.replace(/^\[|\]$/g, "")) !== 0) continue;
     if (hostMatches(host, own) || hostMatches(own, host)) continue;
     if (NON_COMPETITOR_HOSTS.some((h) => hostMatches(host, h))) continue;
     if (out.includes(host)) continue;
@@ -1186,6 +1189,9 @@ type AuditOnce = (url: string) => Promise<AuditResult | null>;
 async function auditCompetitorOnce(url: string): Promise<AuditResult | null> {
   let result: AuditResult | null = null;
   try {
+    // The domain came from a web search, not from us: refuse anything that
+    // resolves to a private or internal address before any fetch or crawl.
+    await assertPublicHttpUrl(url);
     await runAudit(
       url,
       (ev) => {

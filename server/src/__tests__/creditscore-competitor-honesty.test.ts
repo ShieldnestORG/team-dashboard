@@ -74,6 +74,20 @@ describe("pickCompetitorDomains", () => {
     expect(pickCompetitorDomains([{ url: "https://example.com/" }], "www.example.com")).toEqual([]);
   });
 
+  it("drops bare IP addresses (never audited, never listed)", () => {
+    expect(
+      pickCompetitorDomains(
+        [
+          { url: "http://169.254.169.254/latest/meta-data" },
+          { url: "https://10.0.0.5/admin" },
+          { url: "http://[::1]:8080/" },
+          { url: "https://rival.com/" },
+        ],
+        "example.com",
+      ),
+    ).toEqual(["rival.com"]);
+  });
+
   it("respects the cap", () => {
     const many = Array.from({ length: 9 }, (_, i) => ({ url: `https://c${i}.com/` }));
     expect(pickCompetitorDomains(many, "example.com")).toHaveLength(5);

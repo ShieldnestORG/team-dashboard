@@ -18,6 +18,7 @@ import {
 } from "@paperclipai/db";
 import { runAudit, type AuditResult } from "../routes/audit.js";
 import { logger } from "../middleware/logger.js";
+import { assertPublicHttpUrl } from "../lib/ssrf-guard.js";
 
 const COMPETITORS_PER_TIER: Record<string, number> = {
   growth: 3,
@@ -49,12 +50,17 @@ export function extractCompetitorDomains(resultJson: unknown): string[] {
 async function auditOnce(url: string): Promise<AuditResult | null> {
   let result: AuditResult | null = null;
   try {
+    // Competitor domains come from a web search: refuse private or internal
+    // addresses before any fetch, and do not search for the competitor's own
+    // competitors.
+    await assertPublicHttpUrl(url);
     await runAudit(
       url,
       (ev) => {
         if (ev.type === "complete") result = ev.result;
       },
       () => false,
+      { skipCompetitors: true },
     );
   } catch (err) {
     logger.warn({ err, url }, "creditscore-competitor-agent: runAudit failed");
