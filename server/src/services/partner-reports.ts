@@ -1,23 +1,22 @@
 /**
  * Partner reports — monthly metrics email + site health monitoring.
  *
- * - generatePartnerMetricsEmail: builds HTML email with per-partner stats
- * - sendPartnerMetricsReport: sends the metrics email via alerting SMTP
+ * - sendPartnerMonthlyReports: each active paying partner gets last month's numbers
+ * - sendPartnerMetricsReport: runs the above, then sends the owner the combined summary
  * - checkPartnerSiteHealth: HEAD-checks deployed partner sites, alerts on failures
  */
 
-import { eq, and, gte, sql, count } from "drizzle-orm";
+import { eq, and, gte, lt, ne, sql, count } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { partnerCompanies, partnerClicks, partnerSiteContent } from "@paperclipai/db";
-import { sendAlert } from "./alerting.js";
+import { partnerCompanies, partnerClicks, partnerSiteContent, contentItems } from "@paperclipai/db";
+import { sendAlert, type AlertType } from "./alerting.js";
+import { sendTransactional } from "./email-templates.js";
 import { logger } from "../middleware/logger.js";
 import { safeFetch } from "../lib/ssrf-guard.js";
 
 const COMPANY_ID =
   process.env.TEAM_DASHBOARD_COMPANY_ID ||
   "8365d8c2-ea73-4c04-af78-a7db3ee7ecd4";
-
-const DASHBOARD_BASE = "https://team-dashboard-cyan.vercel.app";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -45,24 +44,6 @@ interface PartnerStats {
     sourceBreakdown?: Record<string, number>;
   } | null;
   clickSources: Record<string, number>;
-}
-
-// ---------------------------------------------------------------------------
-// Source colors for the horizontal bar chart
-// ---------------------------------------------------------------------------
-
-const SOURCE_COLORS: Record<string, string> = {
-  tweet: "#1DA1F2",
-  blog: "#7c3aed",
-  linkedin: "#0A66C2",
-  reddit: "#FF4500",
-  discord: "#5865F2",
-  direct: "#10B981",
-  organic: "#F59E0B",
-};
-
-function colorForSource(source: string): string {
-  return SOURCE_COLORS[source.toLowerCase()] || "#6B7280";
 }
 
 // ---------------------------------------------------------------------------
@@ -162,202 +143,117 @@ async function gatherPartnerStats(db: Db): Promise<PartnerStats[]> {
 }
 
 // ---------------------------------------------------------------------------
-// HTML email generation
+// One partner's own numbers for a period
 // ---------------------------------------------------------------------------
 
-function escapeHtml(s: string): string {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+export async function partnerActivity(
+  db: Db,
+  partner: { id: string; slug: string },
+  since: Date,
+  until: Date,
+): Promise<{ clickSources: Array<[string, number]>; published: string[] }> {
+  const sourceRows = await db
+    .select({ sourceType: partnerClicks.sourceType, value: count() })
+    .from(partnerClicks)
+    .where(
+      and(
+        eq(partnerClicks.partnerSlug, partner.slug),
+        eq(partnerClicks.companyId, COMPANY_ID),
+        gte(partnerClicks.clickedAt, since),
+        lt(partnerClicks.clickedAt, until),
+        sql`${partnerClicks.visitorType} IS DISTINCT FROM 'agent'`,
+      ),
+    )
+    .groupBy(partnerClicks.sourceType);
+
+  const mentions = await db
+    .select({ channel: contentItems.platform, text: contentItems.content })
+    .from(contentItems)
+    .where(
+      and(
+        eq(contentItems.partnerId, partner.id),
+        eq(contentItems.status, "published"),
+        ne(contentItems.contentType, "strategy_doc"),
+        gte(contentItems.publishedAt, since),
+        lt(contentItems.publishedAt, until),
+      ),
+    );
+  const sitePages = await db
+    .select({ title: partnerSiteContent.title })
+    .from(partnerSiteContent)
+    .where(
+      and(
+        eq(partnerSiteContent.partnerId, partner.id),
+        eq(partnerSiteContent.status, "published"),
+        gte(partnerSiteContent.publishedAt, since),
+        lt(partnerSiteContent.publishedAt, until),
+      ),
+    );
+
+  const excerpt = (text: string) => {
+    const line = text.replace(/\s+/g, " ").trim();
+    return line.length > 140 ? `${line.slice(0, 137)}...` : line;
+  };
+  return {
+    clickSources: sourceRows
+      .map((r): [string, number] => [r.sourceType || "direct", r.value])
+      .sort((x, y) => y[1] - x[1]),
+    published: [
+      ...mentions.map((m) => `${m.channel}: ${excerpt(m.text)}`),
+      ...sitePages.map((p) => `your site: ${excerpt(p.title)}`),
+    ],
+  };
 }
 
-function buildSourceBars(sources: Record<string, number>): string {
-  const entries = Object.entries(sources).sort((a, b) => b[1] - a[1]);
-  if (entries.length === 0) {
-    return `<tr><td style="color:#888;font-size:12px;padding:4px 0">No click data yet</td></tr>`;
+/** The calendar month (UTC) before `now`. */
+function previousMonth(now: Date) {
+  const since = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
+  const until = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  const label = since.toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
+  return { since, until, label };
+}
+
+export async function sendPartnerMonthlyReports(db: Db, now = new Date()) {
+  const { since, until, label } = previousMonth(now);
+  const partners = await db
+    .select()
+    .from(partnerCompanies)
+    .where(
+      and(
+        eq(partnerCompanies.companyId, COMPANY_ID),
+        eq(partnerCompanies.status, "active"),
+        eq(partnerCompanies.isPaying, true),
+      ),
+    );
+
+  const result = { sent: [] as string[], skipped: [] as string[], failed: [] as string[] };
+  const base = process.env.PAPERCLIP_PUBLIC_URL || "https://api.coherencedaddy.com";
+
+  for (const p of partners) {
+    if (p.convertedAt && p.convertedAt >= until) continue; // not a partner yet that month
+    const email = p.contactEmail?.trim();
+    if (!email) {
+      result.skipped.push(p.name);
+      continue;
+    }
+    try {
+      const activity = await partnerActivity(db, p, since, until);
+      const delivered = await sendTransactional("partner-monthly-report", email, {
+        recipientEmail: email,
+        companyName: p.name,
+        month: label,
+        clickSources: activity.clickSources,
+        published: activity.published,
+        partnerDashboardUrl: `${base}/partner-dashboard/${p.slug}`,
+        partnerToken: p.dashboardToken ?? undefined,
+      });
+      (delivered ? result.sent : result.failed).push(p.name);
+    } catch (err) {
+      logger.error({ err, partner: p.slug }, "partner monthly report failed");
+      result.failed.push(p.name);
+    }
   }
-  const maxVal = Math.max(...entries.map(([, v]) => v));
-
-  return entries
-    .map(([source, val]) => {
-      const pct = maxVal > 0 ? Math.round((val / maxVal) * 100) : 0;
-      const color = colorForSource(source);
-      return `<tr>
-        <td style="width:80px;font-size:12px;color:#aaa;padding:3px 0">${escapeHtml(source)}</td>
-        <td style="padding:3px 0">
-          <table cellpadding="0" cellspacing="0" border="0" width="100%"><tr>
-            <td style="background:${color};width:${pct}%;height:14px;border-radius:3px">&nbsp;</td>
-            <td style="width:${100 - pct}%">&nbsp;</td>
-          </tr></table>
-        </td>
-        <td style="width:40px;font-size:12px;color:#ccc;text-align:right;padding:3px 0">${val}</td>
-      </tr>`;
-    })
-    .join("");
-}
-
-function buildPartnerCard(p: PartnerStats): string {
-  const dashboardLink = p.dashboardToken
-    ? `${DASHBOARD_BASE}/partner-dashboard/${p.slug}?token=${p.dashboardToken}`
-    : null;
-
-  const tierBadge = p.tier === "proof"
-    ? `<span style="background:#4B5563;color:#E5E7EB;font-size:10px;padding:2px 6px;border-radius:4px">PROOF</span>`
-    : `<span style="background:#7c3aed;color:#fff;font-size:10px;padding:2px 6px;border-radius:4px">${escapeHtml(p.tier.toUpperCase())}</span>`;
-
-  const statusColor = p.status === "active" ? "#10B981" : "#F59E0B";
-
-  let baselineHtml = "";
-  if (p.baselineAnalytics?.monthlyVisitors != null) {
-    baselineHtml = `
-      <tr>
-        <td colspan="3" style="padding:8px 0 4px 0">
-          <table cellpadding="0" cellspacing="0" border="0" width="100%">
-            <tr>
-              <td style="background:#111827;border-radius:6px;padding:10px">
-                <div style="font-size:11px;color:#9CA3AF;text-transform:uppercase;letter-spacing:0.5px">Before vs After</div>
-                <div style="font-size:16px;color:#e0e0e0;margin-top:4px">
-                  Baseline visitors: <strong>${p.baselineAnalytics.monthlyVisitors.toLocaleString()}</strong>/mo
-                </div>
-                <div style="font-size:12px;color:#6B7280;margin-top:2px">
-                  Captured ${escapeHtml(p.baselineAnalytics.capturedAt?.slice(0, 10) || "—")}
-                </div>
-              </td>
-            </tr>
-          </table>
-        </td>
-      </tr>`;
-  }
-
-  return `
-    <table cellpadding="0" cellspacing="0" border="0" width="100%" style="background:#1a1a2e;border-radius:8px;margin:12px 0">
-      <tr><td style="padding:16px">
-        <!-- Header -->
-        <table cellpadding="0" cellspacing="0" border="0" width="100%">
-          <tr>
-            <td>
-              <div style="font-size:18px;font-weight:700;color:#e0e0e0">${escapeHtml(p.name)}</div>
-              <div style="font-size:13px;color:#9CA3AF;margin-top:2px">
-                ${escapeHtml(p.industry)}${p.location ? ` &middot; ${escapeHtml(p.location)}` : ""}
-                &middot; ${tierBadge}
-                &middot; <span style="color:${statusColor}">${escapeHtml(p.status)}</span>
-              </div>
-            </td>
-          </tr>
-        </table>
-
-        <!-- Stats row -->
-        <table cellpadding="0" cellspacing="0" border="0" width="100%" style="margin-top:12px">
-          <tr>
-            <td style="text-align:center;padding:8px">
-              <div style="font-size:28px;font-weight:700;color:#7c3aed">${p.recentClicks}</div>
-              <div style="font-size:11px;color:#9CA3AF;text-transform:uppercase;letter-spacing:0.5px">Clicks (30d)</div>
-            </td>
-            <td style="text-align:center;padding:8px">
-              <div style="font-size:28px;font-weight:700;color:#e0e0e0">${p.totalClicks}</div>
-              <div style="font-size:11px;color:#9CA3AF;text-transform:uppercase;letter-spacing:0.5px">Total Clicks</div>
-            </td>
-            <td style="text-align:center;padding:8px">
-              <div style="font-size:28px;font-weight:700;color:#e0e0e0">${p.contentMentions}</div>
-              <div style="font-size:11px;color:#9CA3AF;text-transform:uppercase;letter-spacing:0.5px">Mentions</div>
-            </td>
-          </tr>
-          <tr>
-            <td style="text-align:center;padding:8px">
-              <div style="font-size:28px;font-weight:700;color:#e0e0e0">${p.siteContentCount}</div>
-              <div style="font-size:11px;color:#9CA3AF;text-transform:uppercase;letter-spacing:0.5px">Site Pages</div>
-            </td>
-            <td style="text-align:center;padding:8px" colspan="2">
-              <div style="font-size:14px;font-weight:600;color:${p.siteDeployStatus === "deployed" ? "#10B981" : "#F59E0B"}">${escapeHtml(p.siteDeployStatus)}</div>
-              <div style="font-size:11px;color:#9CA3AF;text-transform:uppercase;letter-spacing:0.5px">Site Status</div>
-            </td>
-          </tr>
-        </table>
-
-        <!-- Click sources -->
-        <table cellpadding="0" cellspacing="0" border="0" width="100%" style="margin-top:8px">
-          <tr><td style="font-size:12px;color:#9CA3AF;padding-bottom:4px;text-transform:uppercase;letter-spacing:0.5px">Click Sources (30d)</td></tr>
-          ${buildSourceBars(p.clickSources)}
-        </table>
-
-        <!-- Baseline -->
-        <table cellpadding="0" cellspacing="0" border="0" width="100%">
-          ${baselineHtml}
-        </table>
-
-        <!-- Dashboard link -->
-        ${dashboardLink ? `<table cellpadding="0" cellspacing="0" border="0" width="100%" style="margin-top:10px"><tr><td><a href="${escapeHtml(dashboardLink)}" style="color:#7c3aed;font-size:13px;text-decoration:underline">View Partner Dashboard</a></td></tr></table>` : ""}
-      </td></tr>
-    </table>`;
-}
-
-export async function generatePartnerMetricsEmail(db: Db): Promise<string> {
-  const stats = await gatherPartnerStats(db);
-
-  const now = new Date();
-  const monthLabel = now.toLocaleDateString("en-US", {
-    month: "long",
-    year: "numeric",
-  });
-
-  const partnerCards =
-    stats.length > 0
-      ? stats.map(buildPartnerCard).join("")
-      : `<table cellpadding="0" cellspacing="0" border="0" width="100%" style="background:#1a1a2e;border-radius:8px;margin:12px 0"><tr><td style="padding:24px;text-align:center;color:#9CA3AF;font-size:14px">No active or trial partners found.</td></tr></table>`;
-
-  return `<!DOCTYPE html>
-<html>
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width"></head>
-<body style="margin:0;padding:0;background:#0f0f23;font-family:system-ui,-apple-system,sans-serif">
-<table cellpadding="0" cellspacing="0" border="0" width="100%" style="background:#0f0f23">
-  <tr><td align="center" style="padding:24px 16px">
-    <table cellpadding="0" cellspacing="0" border="0" width="100%" style="max-width:600px">
-      <!-- Header -->
-      <tr><td style="padding:0 0 20px 0">
-        <div style="font-size:24px;font-weight:700;color:#e0e0e0">AEO Partner Network</div>
-        <div style="font-size:14px;color:#9CA3AF;margin-top:4px">Monthly Metrics Report &mdash; ${escapeHtml(monthLabel)}</div>
-        <div style="height:3px;background:#7c3aed;border-radius:2px;margin-top:12px;width:60px"></div>
-      </td></tr>
-
-      <!-- Summary -->
-      <tr><td style="padding:0 0 12px 0">
-        <table cellpadding="0" cellspacing="0" border="0" width="100%" style="background:#1a1a2e;border-radius:8px">
-          <tr>
-            <td style="text-align:center;padding:16px">
-              <div style="font-size:32px;font-weight:700;color:#7c3aed">${stats.length}</div>
-              <div style="font-size:11px;color:#9CA3AF;text-transform:uppercase;letter-spacing:0.5px">Active Partners</div>
-            </td>
-            <td style="text-align:center;padding:16px">
-              <div style="font-size:32px;font-weight:700;color:#e0e0e0">${stats.reduce((s, p) => s + p.recentClicks, 0)}</div>
-              <div style="font-size:11px;color:#9CA3AF;text-transform:uppercase;letter-spacing:0.5px">Total Clicks (30d)</div>
-            </td>
-            <td style="text-align:center;padding:16px">
-              <div style="font-size:32px;font-weight:700;color:#e0e0e0">${stats.reduce((s, p) => s + p.contentMentions, 0)}</div>
-              <div style="font-size:11px;color:#9CA3AF;text-transform:uppercase;letter-spacing:0.5px">Total Mentions</div>
-            </td>
-          </tr>
-        </table>
-      </td></tr>
-
-      <!-- Partner Cards -->
-      <tr><td>
-        ${partnerCards}
-      </td></tr>
-
-      <!-- Footer -->
-      <tr><td style="padding:20px 0 0 0;text-align:center">
-        <div style="font-size:11px;color:#6B7280">Generated by Coherence Daddy Team Dashboard</div>
-        <div style="font-size:11px;color:#6B7280;margin-top:4px">
-          <a href="${DASHBOARD_BASE}/partners" style="color:#7c3aed;text-decoration:underline">Admin Panel</a>
-        </div>
-      </td></tr>
-    </table>
-  </td></tr>
-</table>
-</body>
-</html>`;
+  return { ...result, month: label };
 }
 
 // ---------------------------------------------------------------------------
@@ -365,12 +261,39 @@ export async function generatePartnerMetricsEmail(db: Db): Promise<string> {
 // ---------------------------------------------------------------------------
 
 export async function sendPartnerMetricsReport(db: Db): Promise<void> {
+  // Partner mails first; a failure there must not cost the owner the summary.
+  let delivery: string[];
   try {
-    const html = await generatePartnerMetricsEmail(db);
+    const r = await sendPartnerMonthlyReports(db);
+    delivery = [
+      `Partner reports for ${r.month}: ${r.sent.length} sent.`,
+      ...(r.skipped.length ? [`Skipped, no contact email: ${r.skipped.join(", ")}`] : []),
+      ...(r.failed.length ? [`Not delivered: ${r.failed.join(", ")}`] : []),
+    ];
+  } catch (err) {
+    logger.error({ err }, "partner monthly reports failed");
+    delivery = ["Partner reports were NOT sent: the run failed. See the server log."];
+  }
+
+  try {
+    const stats = await gatherPartnerStats(db);
+    // Plain text: the alert frame escapes its body.
+    const lines = [
+      `Active or trial partners: ${stats.length}`,
+      `Clicks (30d): ${stats.reduce((n, p) => n + p.recentClicks, 0)}`,
+      "",
+      ...stats.flatMap((p) => [
+        `${p.name} (${p.tier}, ${p.status})`,
+        `  clicks 30d ${p.recentClicks}, total ${p.totalClicks}, mentions ${p.contentMentions}, site pages ${p.siteContentCount}, site ${p.siteDeployStatus}`,
+        `  sources 30d: ${Object.entries(p.clickSources).map(([k, v]) => `${k} ${v}`).join(", ") || "none"}`,
+      ]),
+      "",
+      ...delivery,
+    ];
     await sendAlert(
-      "service_down" as any,
+      "partner_metrics_report" as AlertType,
       "AEO Partner Network — Monthly Report",
-      html,
+      lines.join("\n"),
     );
     logger.info("Partner metrics email sent");
   } catch (err) {

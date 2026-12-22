@@ -71,6 +71,7 @@ function getTransporter(): Transporter | null {
 export type EmailTemplate =
   | "directory-welcome"
   | "partner-welcome"
+  | "partner-monthly-report"
   | "intel-welcome"
   | "checkout-reminder"
   | "renewal-reminder"
@@ -150,6 +151,9 @@ export interface EmailVars {
   merchItem?: string;
   daysInactive?: number;
   suspensionReason?: string;
+  month?: string;
+  clickSources?: Array<[string, number]>;
+  published?: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -266,6 +270,30 @@ function buildPartnerWelcome(vars: EmailVars): Built {
 
     ${token && h`${note("Your dashboard link is unique to you — bookmark it. Your access token:")}${monoBox(token)}`}
 
+    ${rule()}
+    ${note(h`Questions? Reply to this email or reach us at ${mailto("info@coherencedaddy.com")}.`)}
+  `;
+
+  return customer(subject, body);
+}
+
+function buildPartnerMonthlyReport(vars: EmailVars): Built {
+  const name = vars.companyName ?? "your business";
+  const month = vars.month ?? "last month";
+  const sources = vars.clickSources ?? [];
+  const published = vars.published ?? [];
+  const total = sources.reduce((n, [, v]) => n + v, 0);
+  const dashUrl = vars.partnerDashboardUrl;
+  const token = vars.partnerToken;
+
+  const subject = `Your ${month} partner report: ${name}`;
+  const body = h`
+    ${heading(`${name} — ${month}`)}
+    ${para(`Clicks to your website: ${total}`)}
+    ${sources.length > 0 && h`${lead("By source")}${bulletList(sources.map(([source, n]) => `${source}: ${n}`))}`}
+    ${lead(`Content published: ${published.length}`)}
+    ${published.length > 0 && bulletList(published)}
+    ${dashUrl && token && ctaButton(`${dashUrl}?token=${token}`, "Open Your Dashboard →")}
     ${rule()}
     ${note(h`Questions? Reply to this email or reach us at ${mailto("info@coherencedaddy.com")}.`)}
   `;
@@ -807,9 +835,10 @@ export async function sendSharerWelcomeEmail(input: SharerWelcomeInput): Promise
 // mail that carries no credential, token or private link. "notice": an alert
 // naming the template and the recipient, nothing else. A new template does not
 // compile until it is listed here; when in doubt it is "notice".
-export const OWNER_COPY: Record<EmailTemplate, "bcc" | "notice"> = {
+export const OWNER_COPY: Record<EmailTemplate, "bcc" | "notice" | "caller"> = {
   "directory-welcome": "bcc",
   "partner-welcome": "notice", // dashboard token
+  "partner-monthly-report": "caller", // dashboard token; the job reports one summary
   "intel-welcome": "notice", // raw API key
   "checkout-reminder": "notice", // checkout session link
   "renewal-reminder": "notice", // billing management link
@@ -861,6 +890,9 @@ export async function sendTransactional(
       break;
     case "partner-welcome":
       ({ subject, html, text } = buildPartnerWelcome(vars));
+      break;
+    case "partner-monthly-report":
+      ({ subject, html, text } = buildPartnerMonthlyReport(vars));
       break;
     case "intel-welcome":
       ({ subject, html, text } = buildIntelWelcome(vars));

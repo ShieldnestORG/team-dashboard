@@ -127,6 +127,16 @@ partnerStrategyDocs
 
 ---
 
+## Monthly report (2026-12-22, audit PDS-04)
+
+`reports:partner-metrics` (1st, 08:00) mails every `active`, `isPaying` partner last calendar month's (UTC) own numbers:
+clicks by source (agents excluded), content published (mentions and microsite posts), dashboard link
+(`partner-monthly-report` template, no owner copy: it carries the token). The owner gets one `partner_metrics_report`
+alert: the combined summary plus who was skipped (no contact email) or not delivered. Before this only the owner got a
+report, under `service_down`, and its HTML arrived as source code. Comped partners get none.
+
+---
+
 ## Fulfillment Deliverable Matrix
 
 ```
