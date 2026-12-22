@@ -133,11 +133,18 @@ member entity is real, while login reuses the shared magic-link
 - **Webhook events handled:**
   - `checkout.session.completed` → chains `linkStripeCustomerToAccount`,
     upserts `university_subscriptions` (idempotent on `stripe_subscription_id`)
-    + upserts `university_members` (status active, joined_at set)
+    + upserts `university_members` (status active, joined_at set). When the
+    session says `payment_status: "unpaid"` (a delayed method such as a bank
+    debit) both rows are written `pending`: no access, no welcome or receipt.
+  - `invoice.paid` (or `invoice.payment_succeeded`) → activates a `pending`
+    membership and sends the emails held back at checkout; then the referral
+    engine. **The University webhook endpoint must subscribe `invoice.paid`,
+    otherwise a bank payer stays `pending` for ever.**
   - `customer.subscription.updated` → mirror `status` onto BOTH rows:
     `active|trialing → active`, `past_due|unpaid → past_due`,
     `canceled|incomplete_expired → cancelled`. University has **no paused
-    member state**, so Stripe `paused` is a deliberate no-op.
+    member state**, so Stripe `paused` is a deliberate no-op. A `pending` row
+    can only be cancelled by this event, never activated or marked `past_due`.
   - `customer.subscription.deleted` → set `status='cancelled'` on both rows
     (rows preserved for history)
 - **Backend handlers:** `handleUniversityCheckout`,

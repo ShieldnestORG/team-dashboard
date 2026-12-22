@@ -34,6 +34,7 @@ import {
 import { invoiceSubscriptionId, type StripeInvoiceSubscriptionLike } from "../services/stripe-shapes.js";
 import {
   handleUniversityCheckout,
+  activatePendingUniversityMembership,
   handleUniversitySubscriptionUpdated,
   handleUniversitySubscriptionDeleted,
   handleVoiceAddonCheckout,
@@ -716,6 +717,7 @@ export async function dispatchUniversityEvent(
       customer_details?: { email?: string | null } | null;
       subscription?: string | null;
       client_reference_id?: string | null;
+      payment_status?: string | null;
     };
     // Paid Rex voice add-on checkout (Phase 2) — a distinct product on the same
     // Starwise account. Routed before the membership guard by metadata.product.
@@ -799,6 +801,8 @@ export async function dispatchUniversityEvent(
       );
       return;
     }
+    // A membership bought by bank debit waits as 'pending'; this is the money.
+    if (invoiceSubId) await activatePendingUniversityMembership(db, invoiceSubId);
     await handleReferralInvoicePaid(db, invoice);
     return;
   }

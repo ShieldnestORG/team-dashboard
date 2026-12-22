@@ -14,6 +14,12 @@
 //       `university_subscriptions` row idempotently on stripe_subscription_id,
 //       and upserts the `university_members` row (status active, account_id
 //       linked, joined_at set).
+//       payment_status 'unpaid' (a delayed method such as a bank debit) is
+//       recorded 'pending' instead: no access and no emails until invoice.paid.
+//
+//   activatePendingUniversityMembership(db, stripeSubscriptionId)
+//     - Fired on `invoice.paid`. Flips a 'pending' membership to 'active' and
+//       sends the emails that checkout held back. No-op for any other status.
 //
 //   handleUniversitySubscriptionUpdated(db, sub)
 //     - Fired on `customer.subscription.updated`. Mirrors Stripe status onto
@@ -22,6 +28,8 @@
 //         past_due | unpaid            → past_due
 //         canceled | incomplete_expired → cancelled
 //         (anything else, incl. paused) → leaves both rows untouched (no-op)
+//       A 'pending' row can only be cancelled here, never activated or marked
+//       past_due.
 //       Note: unlike Watchtower, the University status CHECK is
 //       (pending|active|past_due|cancelled) — there is no 'paused' member
 //       state, so a Stripe `paused` is a deliberate no-op here.
@@ -41,7 +49,7 @@
 // $X/mo Watchtower template (services/watchtower-stripe-handler.ts).
 // ---------------------------------------------------------------------------
 
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   universityMembers,
@@ -71,6 +79,7 @@ import {
   foundingCap,
   isFoundingEligible,
 } from "./university-founding.js";
+import { UNIVERSITY_ACCESS_STATUSES } from "./university-access.js";
 import { logger } from "../middleware/logger.js";
 
 const COMPANY_ID =
@@ -113,11 +122,141 @@ export interface UniversityCheckoutSession {
   customer_details?: { email?: string | null } | null;
   subscription?: string | null;
   metadata?: Record<string, string> | null;
+  /** 'paid' | 'no_payment_required' | 'unpaid' (money not cleared yet). */
+  payment_status?: string | null;
 }
 
 export interface UniversityStripeSubscription {
   id: string;
   status: string;
+}
+
+// Welcome + receipt to the member, then the owner alerts. Every send is
+// non-fatal: a mail failure must never break the webhook (mirrors the
+// linkStripeCustomerToAccount try/catch in the checkout handler). Templates +
+// FROM/voice live storefront-side; we only post the envelope. The receipt
+// amount/plan label are plan-aware (monthly vs annual) via
+// priceDisplay/planLabel. The CALLER guarantees this runs once per membership.
+async function sendNewMemberNotices(
+  db: Db,
+  member: {
+    email: string;
+    displayName: string | null;
+    plan: string;
+    unitAmountCents: number | null;
+    founding: boolean;
+    memberId: string;
+    subscriptionId: string;
+  },
+): Promise<void> {
+  const {
+    email,
+    displayName,
+    plan,
+    unitAmountCents,
+    founding,
+    memberId,
+    subscriptionId,
+  } = member;
+  const now = new Date();
+  const firstName = firstNameFromDisplayName(displayName);
+  // The member's REAL charged amount (founding $50 vs standard $79) — from
+  // the recorded price when the checkout stamped it, else the plan default.
+  // Receipts and owner alerts must never claim "$50" for a $79 member.
+  const chargedDisplay =
+    unitAmountCents != null ? amountDisplay(unitAmountCents) : priceDisplay(plan);
+  try {
+    await sendCreditscoreEmail({
+      kind: "university_welcome",
+      to: email,
+      data: {
+        firstName,
+        loginUrl: UNIVERSITY_LOGIN_URL,
+        lessonUrl: UNIVERSITY_LESSON_URL,
+      },
+    });
+  } catch (err) {
+    logger.error(
+      { err, email, kind: "university_welcome" },
+      "university-stripe-handler: welcome email failed (non-fatal)",
+    );
+  }
+  try {
+    await sendCreditscoreEmail({
+      kind: "university_receipt",
+      to: email,
+      data: {
+        amount: chargedDisplay,
+        dateISO: now.toISOString(),
+        plan: planLabel(plan),
+        manageBillingUrl: UNIVERSITY_MANAGE_BILLING_URL,
+      },
+    });
+  } catch (err) {
+    logger.error(
+      { err, email, kind: "university_receipt" },
+      "university-stripe-handler: receipt email failed (non-fatal)",
+    );
+  }
+
+  // Owner alert — notify the business inbox of every NEW paying member (Brevo).
+  // Non-fatal: a mail failure must never break the webhook.
+  try {
+    const ownerTo = process.env.OWNER_ALERT_EMAIL || "info@coherencedaddy.com";
+    const fromAddr = process.env.ALERT_EMAIL_FROM || "info@coherencedaddy.com";
+    const mail = buildNewMemberOwnerEmail({
+      email,
+      displayName,
+      plan: planLabel(plan),
+      chargedDisplay,
+      whenIso: now.toISOString(),
+    });
+    await sendBrevoEmail({
+      from: `Coherence Daddy <${fromAddr}>`,
+      to: ownerTo,
+      subject: mail.subject,
+      html: mail.html,
+      text: mail.text,
+    });
+  } catch (err) {
+    logger.error({ err, email }, "university-stripe-handler: owner alert failed (non-fatal)");
+  }
+
+  // Owner-legible dashboard feed line (separate from the audit log below, which
+  // also covers the replay path). logUniversityActivity is itself non-fatal.
+  await logUniversityActivity(db, "university.member.joined", subscriptionId, {
+    email,
+    displayName,
+    plan,
+    founding,
+    memberId,
+  });
+
+  // Owner Inbox alert — surface every NEW paying member as a low-priority
+  // issue in the cockpit Inbox. originKind/originId dedupe per member: the
+  // issues table has no UNIQUE on (companyId, signup_alert, originId), so we
+  // check for an existing row first (idempotent across webhook replays).
+  // Non-fatal: an Inbox failure must never break the webhook.
+  try {
+    const originId = `member:${memberId}`;
+    const existingAlerts = await issueService(db).list(COMPANY_ID, {
+      originKind: "signup_alert",
+      originId,
+    });
+    if (existingAlerts.length === 0) {
+      await issueService(db).create(COMPANY_ID, {
+        title: `New ${chargedDisplay} member: ${email}`,
+        priority: "low",
+        originKind: "signup_alert",
+        originId,
+      });
+    }
+  } catch (err) {
+    logger.error(
+      { err, email, memberId },
+      "university-stripe-handler: inbox signup alert failed (non-fatal)",
+    );
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -209,6 +348,8 @@ export async function handleUniversityCheckout(
   }
 
   const now = new Date();
+  const awaitingPayment = session.payment_status === "unpaid";
+  const status = awaitingPayment ? "pending" : "active";
 
   // --- Subscription row (idempotent on stripe_subscription_id) ---
   const existingSub = await db
@@ -225,7 +366,8 @@ export async function handleUniversityCheckout(
     await db
       .update(universitySubscriptions)
       .set({
-        status: "active",
+        // An 'unpaid' redelivery must not undo a later invoice.paid.
+        ...(awaitingPayment ? {} : { status }),
         plan,
         stripePriceId,
         unitAmountCents,
@@ -243,7 +385,7 @@ export async function handleUniversityCheckout(
     const [row] = await db
       .insert(universitySubscriptions)
       .values({
-        status: "active",
+        status,
         plan,
         stripePriceId,
         unitAmountCents,
@@ -260,14 +402,26 @@ export async function handleUniversityCheckout(
 
   // --- Member entity (idempotent on email) ---
   const existingMember = await db
-    .select({ id: universityMembers.id })
+    .select({
+      id: universityMembers.id,
+      status: universityMembers.status,
+      founding: universityMembers.founding,
+    })
     .from(universityMembers)
     .where(sql`LOWER(${universityMembers.email}) = ${email}`)
     .limit(1);
 
   let memberId: string;
   let founding: boolean;
-  if (existingMember[0]) {
+  if (
+    existingMember[0]
+    && awaitingPayment
+    && UNIVERSITY_ACCESS_STATUSES.includes(existingMember[0].status)
+  ) {
+    // Already has access: money that has not arrived takes nothing away.
+    memberId = existingMember[0].id;
+    founding = existingMember[0].founding;
+  } else if (existingMember[0]) {
     // Re-activation / replay: NEVER recompute founding. A founder stays a
     // founder for life, and a late-comer must not be retro-promoted just
     // because they re-subscribed. We deliberately omit `founding` from the SET
@@ -275,11 +429,11 @@ export async function handleUniversityCheckout(
     const updated = await db
       .update(universityMembers)
       .set({
-        status: "active",
+        status,
         plan,
         accountId,
         displayName,
-        joinedAt: now,
+        ...(awaitingPayment ? {} : { joinedAt: now }),
         updatedAt: now,
       })
       .where(eq(universityMembers.id, existingMember[0].id))
@@ -317,11 +471,11 @@ export async function handleUniversityCheckout(
       .values({
         email,
         displayName,
-        status: "active",
+        status,
         plan,
         founding,
         accountId,
-        joinedAt: now,
+        joinedAt: awaitingPayment ? null : now,
       })
       .returning({ id: universityMembers.id });
     memberId = row!.id;
@@ -339,112 +493,18 @@ export async function handleUniversityCheckout(
   // UNIQUE stripe_subscription_id idempotency key found no existing row); a
   // Stripe webhook RETRY of the same checkout.session.completed takes the
   // UPDATE path (created=false), so gating here is what stops the welcome +
-  // receipt from being double-sent on every replay.
-  //
-  // Non-fatal: a mail failure must never break the webhook (mirrors the
-  // linkStripeCustomerToAccount try/catch above). Templates + FROM/voice live
-  // storefront-side; we only post the envelope. The receipt amount/plan label
-  // are plan-aware (monthly vs annual) via priceDisplay/planLabel.
-  if (created) {
-    const firstName = firstNameFromDisplayName(displayName);
-    // The member's REAL charged amount (founding $50 vs standard $79) — from
-    // the recorded price when the checkout stamped it, else the plan default.
-    // Receipts and owner alerts must never claim "$50" for a $79 member.
-    const chargedDisplay =
-      unitAmountCents != null ? amountDisplay(unitAmountCents) : priceDisplay(plan);
-    try {
-      await sendCreditscoreEmail({
-        kind: "university_welcome",
-        to: email,
-        data: {
-          firstName,
-          loginUrl: UNIVERSITY_LOGIN_URL,
-          lessonUrl: UNIVERSITY_LESSON_URL,
-        },
-      });
-    } catch (err) {
-      logger.error(
-        { err, email, kind: "university_welcome" },
-        "university-stripe-handler: welcome email failed (non-fatal)",
-      );
-    }
-    try {
-      await sendCreditscoreEmail({
-        kind: "university_receipt",
-        to: email,
-        data: {
-          amount: chargedDisplay,
-          dateISO: now.toISOString(),
-          plan: planLabel(plan),
-          manageBillingUrl: UNIVERSITY_MANAGE_BILLING_URL,
-        },
-      });
-    } catch (err) {
-      logger.error(
-        { err, email, kind: "university_receipt" },
-        "university-stripe-handler: receipt email failed (non-fatal)",
-      );
-    }
-
-    // Owner alert — notify the business inbox of every NEW paying member (Brevo).
-    // Non-fatal: a mail failure must never break the webhook.
-    try {
-      const ownerTo = process.env.OWNER_ALERT_EMAIL || "info@coherencedaddy.com";
-      const fromAddr = process.env.ALERT_EMAIL_FROM || "info@coherencedaddy.com";
-      const mail = buildNewMemberOwnerEmail({
-        email,
-        displayName,
-        plan: planLabel(plan),
-        chargedDisplay,
-        whenIso: now.toISOString(),
-      });
-      await sendBrevoEmail({
-        from: `Coherence Daddy <${fromAddr}>`,
-        to: ownerTo,
-        subject: mail.subject,
-        html: mail.html,
-        text: mail.text,
-      });
-    } catch (err) {
-      logger.error({ err, email }, "university-stripe-handler: owner alert failed (non-fatal)");
-    }
-
-    // Owner-legible dashboard feed line (separate from the audit log below, which
-    // also covers the replay path). logUniversityActivity is itself non-fatal.
-    await logUniversityActivity(db, "university.member.joined", subscriptionId, {
+  // receipt from being double-sent on every replay. An unpaid checkout sends
+  // nothing here; activatePendingUniversityMembership does on invoice.paid.
+  if (created && !awaitingPayment) {
+    await sendNewMemberNotices(db, {
       email,
       displayName,
       plan,
+      unitAmountCents,
       founding,
       memberId,
+      subscriptionId,
     });
-
-    // Owner Inbox alert — surface every NEW paying member as a low-priority
-    // issue in the cockpit Inbox. originKind/originId dedupe per member: the
-    // issues table has no UNIQUE on (companyId, signup_alert, originId), so we
-    // check for an existing row first (idempotent across webhook replays — note
-    // this whole block is already gated on `created`). Non-fatal: an Inbox
-    // failure must never break the webhook.
-    try {
-      const originId = `member:${memberId}`;
-      const existingAlerts = await issueService(db).list(COMPANY_ID, {
-        originKind: "signup_alert",
-        originId,
-      });
-      if (existingAlerts.length === 0) {
-        await issueService(db).create(COMPANY_ID, {
-          title: `New ${chargedDisplay} member: ${email}`,
-          priority: "low",
-          originKind: "signup_alert",
-          originId,
-        });
-      }
-    } catch (err) {
-      logger.error(
-        { err, email, memberId },
-        "university-stripe-handler: inbox signup alert failed (non-fatal)",
-      );
-    }
   }
 
   logger.info(
@@ -480,6 +540,83 @@ export async function handleUniversityCheckout(
   );
 
   return { subscriptionId, memberId, created, plan, founding };
+}
+
+// ---------------------------------------------------------------------------
+// invoice.paid — the money for a 'pending' membership has arrived
+// ---------------------------------------------------------------------------
+
+/**
+ * No-op unless this subscription is 'pending'. The member row is written first
+ * and the subscription's pending → active flip claims the notices, so a retry
+ * after a partial failure finishes the job and a duplicate event sends nothing.
+ */
+export async function activatePendingUniversityMembership(
+  db: Db,
+  stripeSubscriptionId: string,
+): Promise<boolean> {
+  const stillPending = and(
+    eq(universitySubscriptions.stripeSubscriptionId, stripeSubscriptionId),
+    eq(universitySubscriptions.status, "pending"),
+  );
+  const [sub] = await db
+    .select({
+      id: universitySubscriptions.id,
+      memberId: universitySubscriptions.memberId,
+      email: universitySubscriptions.email,
+      plan: universitySubscriptions.plan,
+      unitAmountCents: universitySubscriptions.unitAmountCents,
+    })
+    .from(universitySubscriptions)
+    .where(stillPending)
+    .limit(1);
+  if (!sub) return false;
+
+  const now = new Date();
+  const plan = resolvePlanKey(sub.plan);
+  const [member] = await db
+    .update(universityMembers)
+    .set({ status: "active", plan, joinedAt: now, updatedAt: now })
+    .where(
+      sub.memberId
+        ? eq(universityMembers.id, sub.memberId)
+        : sql`LOWER(${universityMembers.email}) = ${sub.email?.toLowerCase() ?? ""}`,
+    )
+    .returning({
+      id: universityMembers.id,
+      email: universityMembers.email,
+      displayName: universityMembers.displayName,
+      founding: universityMembers.founding,
+    });
+  // Paid but no member row yet: fail so Stripe redelivers, and stay 'pending'.
+  if (!member) {
+    throw new Error(
+      `university: invoice.paid for ${stripeSubscriptionId} found no member row`,
+    );
+  }
+
+  const claimed = await db
+    .update(universitySubscriptions)
+    .set({ status: "active", updatedAt: now })
+    .where(stillPending)
+    .returning({ id: universitySubscriptions.id });
+  if (claimed.length === 0) return false;
+
+  await sendNewMemberNotices(db, {
+    email: member.email,
+    displayName: member.displayName,
+    plan,
+    unitAmountCents: sub.unitAmountCents,
+    founding: member.founding,
+    memberId: member.id,
+    subscriptionId: sub.id,
+  });
+  await logUniversityActivity(db, "university.subscription.status.active", sub.id, {
+    stripeSubscriptionId,
+    memberId: member.id,
+    source: "invoice.paid",
+  });
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -524,10 +661,21 @@ export async function handleUniversitySubscriptionUpdated(
 
   const now = new Date();
 
+  // A 'pending' row has not been paid for, so only invoice.paid may activate
+  // it: Stripe's subscription status can run ahead of a bank debit, and
+  // 'past_due' would grant access too. Cancelling still applies.
+  const bySubscription = eq(universitySubscriptions.stripeSubscriptionId, sub.id);
   const updatedSubs = await db
     .update(universitySubscriptions)
     .set({ status, updatedAt: now })
-    .where(eq(universitySubscriptions.stripeSubscriptionId, sub.id))
+    .where(
+      status === "cancelled"
+        ? bySubscription
+        : and(
+            bySubscription,
+            sql`${universitySubscriptions.status} IS DISTINCT FROM 'pending'`,
+          ),
+    )
     .returning({
       id: universitySubscriptions.id,
       memberId: universitySubscriptions.memberId,
@@ -553,7 +701,7 @@ export async function handleUniversitySubscriptionUpdated(
   if (updatedSubs.length === 0) {
     logger.warn(
       { stripeSubscriptionId: sub.id, status },
-      "university-stripe-handler: subscription.updated received but no matching row",
+      "university-stripe-handler: subscription.updated received but no matching non-pending row",
     );
   } else {
     logger.info(
