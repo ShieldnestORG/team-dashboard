@@ -36,6 +36,18 @@ interface DiscoveryResult {
 // Minimum score to auto-add (must have at least 2 verifiable data sources)
 const AUTO_ADD_THRESHOLD = 3;
 
+// Nothing adds itself to the public directory any more: every candidate goes
+// to the review queue and a signed-in admin approves it (approveDiscovery).
+// Until 2026-12-23 a score of 3 was enough, and one GitHub repo tagged with two
+// of the searched topics scored 1 + 1 + the github bonus = 3: it approved
+// itself. 27 of the 55 rows added that way pointed at repos that were later
+// taken down, several named like cracked software. Requiring two different
+// sources is not enough either: the sources are matched by slug only, so a repo
+// named after a trending coin would pass and bring its own GitHub owner along.
+export function shouldAutoAdd(_candidate: { score: number; sources: string[] }): boolean {
+  return false;
+}
+
 export function intelDiscoveryService(db: Db) {
 
   async function rawQuery<T = Record<string, unknown>>(query: ReturnType<typeof sql>): Promise<T[]> {
@@ -151,7 +163,8 @@ export function intelDiscoveryService(db: Db) {
 
     // Get existing slugs to filter out already-tracked companies
     const existing = await rawQuery<{ slug: string }>(
-      sql`SELECT slug FROM intel_companies`,
+      // Taken-down entries count as known, so discovery never adds them back.
+      sql`SELECT slug FROM intel_companies UNION SELECT slug FROM intel_companies_removed`,
     );
     const existingSlugs = new Set(existing.map((r) => r.slug));
 
@@ -189,7 +202,7 @@ export function intelDiscoveryService(db: Db) {
       discovered++;
 
       try {
-        if (candidate.score >= AUTO_ADD_THRESHOLD) {
+        if (shouldAutoAdd(candidate)) {
           // Auto-add high-confidence discoveries
           await db.execute(sql`
             INSERT INTO intel_companies (slug, name, category, directory, description, website, coingecko_id, github_org, subreddit, twitter_handle, rss_feeds)
@@ -272,6 +285,15 @@ export function intelDiscoveryService(db: Db) {
     if (rows.length === 0) return { success: false, error: "Discovery not found" };
 
     const data = JSON.parse(rows[0]!.body);
+
+    // An entry that was taken off the directory is not approved back in by
+    // this route; restoring it is a deliberate move out of the removed table.
+    const removed = await rawQuery<{ slug: string }>(
+      sql`SELECT slug FROM intel_companies_removed WHERE slug = ${data.slug} LIMIT 1`,
+    );
+    if (removed.length > 0) {
+      return { success: false, error: "This entry was removed from the directory. Restore it from the removed list first." };
+    }
 
     await db.execute(sql`
       INSERT INTO intel_companies (slug, name, category, directory, description, website, coingecko_id, github_org, subreddit, twitter_handle, rss_feeds)

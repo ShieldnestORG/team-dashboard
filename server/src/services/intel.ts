@@ -398,7 +398,11 @@ export function intelService(db: Db) {
 
   async function seedCompanies() {
     let seeded = 0;
+    // Entries taken off the directory are not seeded back.
+    const removedRows = await rawQuery<{ slug: string }>(sql`SELECT slug FROM intel_companies_removed`);
+    const removedSlugs = new Set(removedRows.map((r) => r.slug));
     for (const company of ALL_COMPANIES) {
+      if (removedSlugs.has(company.slug)) continue;
       await db.execute(sql`
         INSERT INTO intel_companies (slug, name, category, directory, description, website, coingecko_id, github_org, subreddit, twitter_handle, rss_feeds)
         VALUES (
@@ -1177,6 +1181,7 @@ export function intelService(db: Db) {
       FROM intel_reports
       WHERE company_slug = ${slug}
         AND report_type = 'price'
+        AND NOT EXISTS (SELECT 1 FROM intel_companies_removed x WHERE x.slug = intel_reports.company_slug)
         AND captured_at > NOW() - ${interval}::interval
       ORDER BY captured_at ASC
     `);
@@ -1208,6 +1213,7 @@ export function intelService(db: Db) {
       FROM intel_reports
       WHERE company_slug = ${slug}
         AND report_type = 'news'
+        AND NOT EXISTS (SELECT 1 FROM intel_companies_removed x WHERE x.slug = intel_reports.company_slug)
       ORDER BY captured_at DESC
       LIMIT ${qLimit}
     `);
@@ -1223,6 +1229,7 @@ export function intelService(db: Db) {
       FROM intel_reports
       WHERE company_slug = ${slug}
         AND report_type = 'twitter'
+        AND NOT EXISTS (SELECT 1 FROM intel_companies_removed x WHERE x.slug = intel_reports.company_slug)
       ORDER BY captured_at DESC
       LIMIT ${qLimit}
     `);

@@ -2,7 +2,6 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { CheckCircle } from "lucide-react";
 
@@ -76,32 +75,20 @@ async function fetchBundlePlans(): Promise<{ plans: BundlePlan[] }> {
 
 export function Bundles() {
   const [billingInterval, setBillingInterval] = useState<"monthly" | "annual">("monthly");
-  const [email, setEmail] = useState("");
-  const [loading, setLoading] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
 
   const { data, isLoading } = useQuery({
     queryKey: ["bundle-plans"],
     queryFn: fetchBundlePlans,
   });
 
-  async function checkout(slug: string) {
-    setError(null);
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) { setError("Enter a valid email"); return; }
-    setLoading(slug);
-    try {
-      const res = await fetch("/api/bundles/checkout", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ slug, email, interval: billingInterval }),
-      });
-      const json = await res.json() as { url?: string; error?: string };
-      if (!res.ok || !json.url) throw new Error(json.error ?? "Checkout failed");
-      window.location.href = json.url;
-    } catch (err) {
-      setError((err as Error).message);
-      setLoading(null);
-    }
+  // Bundles are set up by hand for now. A payment only marked a row active:
+  // nothing created the listing, the partner profile or the API key that the
+  // bundle includes, and the old checkout call answered 401 to every visitor
+  // (audit 2026-12-22, products-live-1). The button now writes us an email.
+  function requestHref(plan: BundlePlan) {
+    const subject = `Bundle request: ${plan.name} (${billingInterval})`;
+    const body = `I would like the ${plan.name} bundle, billed ${billingInterval}.\n\nBusiness name:\nWebsite:\n`;
+    return `mailto:hello@coherencedaddy.com?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
   }
 
   const plans = data?.plans ?? [];
@@ -132,17 +119,10 @@ export function Bundles() {
         </button>
       </div>
 
-      {/* Email input */}
-      <div className="mx-auto mb-8 max-w-sm">
-        <label className="mb-1.5 block text-sm font-medium">Your email</label>
-        <Input
-          type="email"
-          placeholder="you@example.com"
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-        />
-        {error && <p className="mt-2 text-sm text-destructive">{error}</p>}
-      </div>
+      <p className="mx-auto mb-8 max-w-xl text-center text-sm text-muted-foreground">
+        We set each bundle up with you by hand. Pick a package and the button opens an email to us;
+        nothing is charged until we have confirmed the details with you.
+      </p>
 
       {isLoading ? (
         <p className="text-center text-muted-foreground">Loading plans…</p>
@@ -181,13 +161,12 @@ export function Bundles() {
                     ))}
                   </ul>
                   <Button
+                    asChild
                     className="w-full"
                     size="sm"
                     variant={meta.popular ? "default" : "outline"}
-                    disabled={loading === plan.slug}
-                    onClick={() => checkout(plan.slug)}
                   >
-                    {loading === plan.slug ? "Redirecting…" : `Get ${plan.name}`}
+                    <a href={requestHref(plan)}>Request {plan.name}</a>
                   </Button>
                 </CardContent>
               </Card>
@@ -212,7 +191,7 @@ export function Bundles() {
       </div>
 
       <footer className="mt-10 text-center text-sm text-muted-foreground">
-        <p>Stripe handles all billing. Cancel any time (monthly) or at end of term (annual).</p>
+        <p>Billing runs through Stripe once your bundle is set up. Cancel any time (monthly) or at end of term (annual).</p>
         <p className="mt-1">Questions? <a href="mailto:hello@coherencedaddy.com" className="underline">hello@coherencedaddy.com</a></p>
       </footer>
     </div>
