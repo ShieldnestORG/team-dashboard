@@ -6,7 +6,7 @@ The system relies on a vast array of scheduled jobs to power the intel engine, c
 ## Intel Engine Crons
 - **Ingest (5 jobs)**: Data collection for the blockchain intel pipeline.
 - **Backfill (1 job)**: Historical data building for sparse companies.
-- **Discovery (1 job)**: Automated trending project discovery (CoinGecko + GitHub). Since 2026-12-23 an entry adds itself only when both sources found it; one source alone goes to the review queue. Slugs in `intel_companies_removed` (entries taken off the directory) are never added back.
+- **Discovery (1 job)**: Automated trending project discovery (CoinGecko + GitHub). Since 2026-12-23 nothing adds itself: every candidate goes to the review queue for an admin to approve. Slugs in `intel_companies_removed` (entries taken off the directory) are never added back.
 - **Chain Metrics LCD (1 job)**: Staking APR, validator count, block height.
 - **Chain TVL DefiLlama (1 job)**: TVL ingestion for cosmos/osmosis.
 - **Validator Ranks LCD (1 job)**: Top-50 validator rank tracking.

@@ -316,6 +316,10 @@ export function intelRoutes(db: Db) {
         FROM intel_reports r
         LEFT JOIN intel_companies c ON c.slug = r.company_slug
         WHERE r.captured_at > ${since}::timestamptz
+          -- Pending discoveries are unreviewed, and a removed entry's reports
+          -- leave the public feed with it.
+          AND r.report_type <> 'discovery'
+          AND NOT EXISTS (SELECT 1 FROM intel_companies_removed x WHERE x.slug = r.company_slug)
         ${typeCondition}
         ORDER BY r.captured_at DESC
         LIMIT ${limit}

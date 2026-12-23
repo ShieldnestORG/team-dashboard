@@ -1,20 +1,42 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { shouldAutoAdd } from "../services/intel-discovery.js";
 
-// Audit finding directory-2 (2026-12-22): one GitHub repo tagged with two of
-// the searched topics reached the auto-add score by itself and went straight
-// onto the public directory.
-describe("directory discovery: what may add itself", () => {
-  it("a repo found twice by the same source is queued for review, whatever its score", () => {
-    expect(shouldAutoAdd({ score: 3, sources: ["github-trending", "github-trending"] })).toBe(false);
-    expect(shouldAutoAdd({ score: 9, sources: ["github-trending", "github-trending", "github-trending"] })).toBe(false);
+// Audit findings directory-1 and directory-2 (2026-12-22): one GitHub repo
+// tagged with two of the searched topics reached the auto-add score by itself
+// and went straight onto the public directory.
+describe("directory discovery: nothing adds itself", () => {
+  it.each([
+    [{ score: 3, sources: ["github-trending", "github-trending"] }],
+    [{ score: 4, sources: ["coingecko-trending", "github-trending"] }],
+    [{ score: 99, sources: ["coingecko-trending", "github-trending", "github-trending"] }],
+  ])("%j goes to the review queue", (candidate) => {
+    expect(shouldAutoAdd(candidate)).toBe(false);
+  });
+});
+
+describe("a removed entry stays off the public surfaces", () => {
+  const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
+
+  it("the public feed leaves out pending discoveries and removed entries", () => {
+    const feed = read("../routes/intel.ts");
+    const query = feed.slice(feed.indexOf('router.get("/feed"'), feed.indexOf("Intel feed error"));
+    expect(query).toContain("r.report_type <> 'discovery'");
+    expect(query).toContain("intel_companies_removed");
   });
 
-  it("a project found by two different sources is added", () => {
-    expect(shouldAutoAdd({ score: 4, sources: ["coingecko-trending", "github-trending"] })).toBe(true);
+  it("price, news and social for a slug check the removed table", () => {
+    const svc = read("../services/intel.ts");
+    for (const fn of ["getPriceHistory", "getCompanyNews", "getCompanySocial"]) {
+      const body = svc.slice(svc.indexOf(`async function ${fn}`), svc.indexOf(`async function ${fn}`) + 1200);
+      expect(body, fn).toContain("intel_companies_removed");
+    }
   });
 
-  it("two sources with a score under the threshold is still queued", () => {
-    expect(shouldAutoAdd({ score: 2, sources: ["coingecko-trending", "github-trending"] })).toBe(false);
+  it("approve and seed both look at the removed table", () => {
+    const disc = read("../services/intel-discovery.ts");
+    expect(disc.slice(disc.indexOf("async function approveDiscovery"))).toContain("intel_companies_removed");
+    const svc = read("../services/intel.ts");
+    expect(svc.slice(svc.indexOf("async function seedCompanies"), svc.indexOf("async function seedCompanies") + 600)).toContain("intel_companies_removed");
   });
 });
