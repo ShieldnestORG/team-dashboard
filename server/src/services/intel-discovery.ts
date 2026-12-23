@@ -188,8 +188,10 @@ export function intelDiscoveryService(db: Db) {
         existing.score += c.score;
         existing.sources.push(...c.sources);
         // Merge data sources
-        if (c.coingecko_id && !existing.coingecko_id) existing.coingecko_id = c.coingecko_id;
-        if (c.github_org && !existing.github_org) existing.github_org = c.github_org;
+        // The two sources agree on a name only, never on who the project is,
+        // so one source's CoinGecko id or GitHub owner is not copied onto the
+        // other's candidate (until 2026-12-23 it was). The first source seen
+        // keeps its own identity fields.
       } else {
         candidateMap.set(c.slug, { ...c });
       }
@@ -384,7 +386,13 @@ export function intelDiscoveryService(db: Db) {
     const data = JSON.parse(rows[0]!.body);
     const slug = typeof data.slug === "string" ? data.slug : null;
 
-    if (slug) {
+    // A slug that is on the directory now is a live company: rejecting a
+    // stale suggestion with the same name only clears the queue. Putting it in
+    // the removed table would hide the live company's reports.
+    const live = slug
+      ? await rawQuery<{ slug: string }>(sql`SELECT slug FROM intel_companies WHERE slug = ${slug} LIMIT 1`)
+      : [];
+    if (slug && live.length === 0) {
       await db.execute(sql`
         INSERT INTO intel_companies_removed (slug, name, category, directory, description, website, coingecko_id, github_org, rss_feeds, removed_reason)
         SELECT ${slug}, ${data.name ?? slug}, ${data.category ?? ""}, ${data.directory ?? ""}, ${data.description ?? ""}, ${data.website ?? ""},

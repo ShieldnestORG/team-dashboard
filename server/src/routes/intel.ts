@@ -243,18 +243,23 @@ export function intelRoutes(db: Db) {
   // ---- Discovery endpoints ----
 
   // The review queue. Approving puts a project on the public directory, so
-  // these four need a signed-in dashboard user; the machine ingest key that
-  // the feed jobs use is not enough (it was until 2026-12-23).
+  // these four need a signed-in instance admin: a dashboard session alone is
+  // not enough, and neither is the machine ingest key that the feed jobs use
+  // (it was until 2026-12-23).
   function requireBoard(
     req: import("express").Request,
     res: import("express").Response,
     next: import("express").NextFunction,
   ) {
-    if (req.actor?.type === "board") {
+    if (req.actor?.type !== "board") {
+      res.status(401).json({ error: "Sign in to review directory entries." });
+      return;
+    }
+    if (req.actor.source === "local_implicit" || req.actor.isInstanceAdmin) {
       next();
       return;
     }
-    res.status(401).json({ error: "Sign in to review directory entries." });
+    res.status(403).json({ error: "Only an instance admin can review directory entries." });
   }
   const reportId = (v: unknown): number | null => {
     const n = typeof v === "number" ? v : typeof v === "string" && /^\d{1,12}$/.test(v) ? Number(v) : NaN;

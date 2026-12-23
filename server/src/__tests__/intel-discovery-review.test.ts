@@ -27,6 +27,7 @@ describeDb("directory review queue (real SQL)", () => {
   let cleanup: (() => Promise<void>) | null = null;
   let board: express.Express;
   let anon: express.Express;
+  let member: express.Express;
 
   const mk = (actor: unknown) => {
     const app = express();
@@ -41,7 +42,8 @@ describeDb("directory review queue (real SQL)", () => {
 
   beforeAll(async () => {
     ({ db, cleanup } = await startRealTestDb("intel-discovery-review-"));
-    board = mk({ type: "board", userId: "u1" });
+    board = mk({ type: "board", userId: "u1", isInstanceAdmin: true });
+    member = mk({ type: "board", userId: "u2", isInstanceAdmin: false, companyIds: [] });
     anon = mk({ type: "none" });
   }, 180_000);
 
@@ -94,6 +96,27 @@ describeDb("directory review queue (real SQL)", () => {
     }
     expect(await count(sql`SELECT count(*) AS n FROM intel_companies`)).toBe(0);
     expect(await count(sql`SELECT count(*) AS n FROM intel_reports`)).toBe(1);
+  });
+
+  it("refuses a signed-in user who is not an instance admin", async () => {
+    const id = await queue("alpha");
+    expect((await request(local.via(member)).get("/intel/discoveries")).status).toBe(403);
+    expect((await request(local.via(member)).post(`/intel/discoveries/${id}/approve`)).status).toBe(403);
+    expect((await request(local.via(member)).post(`/intel/discoveries/${id}/reject`)).status).toBe(403);
+    expect((await request(local.via(member)).post("/intel/discoveries/reject-bulk").send({ ids: [id] })).status).toBe(403);
+    expect(await count(sql`SELECT count(*) AS n FROM intel_companies`)).toBe(0);
+    expect(await count(sql`SELECT count(*) AS n FROM intel_companies_removed`)).toBe(0);
+    expect(await count(sql`SELECT count(*) AS n FROM intel_reports`)).toBe(1);
+  });
+
+  it("rejecting a stale suggestion never hides a company that is listed", async () => {
+    const id = await queue("alpha");
+    await db.execute(sql`INSERT INTO intel_companies (slug, name, category, directory, description) VALUES ('alpha','A','c','crypto','d')`);
+    const res = await request(local.via(board)).post(`/intel/discoveries/${id}/reject`);
+    expect(res.body.success).toBe(true);
+    expect(await count(sql`SELECT count(*) AS n FROM intel_companies_removed`)).toBe(0);
+    expect(await count(sql`SELECT count(*) AS n FROM intel_companies WHERE slug = 'alpha'`)).toBe(1);
+    expect(await count(sql`SELECT count(*) AS n FROM intel_reports`)).toBe(0);
   });
 
   it("lists one row per project, newest first, without listed or removed ones", async () => {
