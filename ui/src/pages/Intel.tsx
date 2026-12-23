@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useNavigate, useLocation } from "@/lib/router";
+import { Link, useNavigate, useLocation } from "@/lib/router";
 import { intelApi, type IntelCompany, type IntelStats } from "../api/intel";
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
 import { queryKeys } from "../lib/queryKeys";
@@ -8,6 +8,7 @@ import { PageSkeleton } from "../components/PageSkeleton";
 import { EmptyState } from "../components/EmptyState";
 import { PageTabBar } from "../components/PageTabBar";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs } from "@/components/ui/tabs";
 import { Database, Search, Building2, BarChart3, Clock, CheckCircle2, AlertTriangle, TrendingUp, Activity } from "lucide-react";
@@ -72,6 +73,12 @@ export function Intel() {
     enabled: tab !== "overview" && tab !== "listings",
   });
 
+  // Only for the number on the review link; the link works without it.
+  const { data: suggested } = useQuery({
+    queryKey: queryKeys.intel.discoveryCount,
+    queryFn: () => intelApi.listDiscoveries({ limit: 1 }),
+  });
+
   const filtered = useMemo(() => {
     if (!companies) return [];
     if (!search.trim()) return companies;
@@ -98,6 +105,12 @@ export function Intel() {
             onValueChange={(v) => navigate(v === "overview" ? "/intel" : `/intel/${v}`)}
           />
         </Tabs>
+        <Button asChild variant="outline" className="h-11 sm:h-9">
+          <Link to="/intel/discoveries">
+            Review suggested entries
+            {typeof suggested?.total === "number" && ` (${suggested.total.toLocaleString()} waiting)`}
+          </Link>
+        </Button>
       </div>
 
       <HowToGuide
@@ -121,7 +134,7 @@ export function Intel() {
           {
             heading: "Behind the Scenes",
             steps: [
-              { title: "Intel Discovery", description: "New trending projects are auto-discovered from CoinGecko and GitHub trending. High-confidence finds are added automatically." },
+              { title: "Intel Discovery", description: "New trending projects are auto-discovered from CoinGecko and GitHub trending. Nothing is added to the public directory until an admin approves it under Review suggested entries." },
               { title: "Backfill", description: "Newly added companies get historical data backfilled automatically so they don't start empty." },
               { title: "Vector embeddings", description: "All intel reports are embedded with BGE-M3 for semantic search — agents use this for context when generating content." },
             ],
