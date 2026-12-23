@@ -36,6 +36,16 @@ interface DiscoveryResult {
 // Minimum score to auto-add (must have at least 2 verifiable data sources)
 const AUTO_ADD_THRESHOLD = 3;
 
+// A candidate adds itself to the public directory only when two DIFFERENT
+// sources found it (CoinGecko trending and GitHub trending). Until 2026-12-23
+// the score alone decided, and one GitHub repo tagged with two of the searched
+// topics scored 1 + 1 + the github bonus = 3: it approved itself. 27 of the 55
+// rows added that way pointed at repos that were later taken down, several
+// named like cracked software. Everything else goes to the review queue.
+export function shouldAutoAdd(candidate: { score: number; sources: string[] }): boolean {
+  return candidate.score >= AUTO_ADD_THRESHOLD && new Set(candidate.sources).size >= 2;
+}
+
 export function intelDiscoveryService(db: Db) {
 
   async function rawQuery<T = Record<string, unknown>>(query: ReturnType<typeof sql>): Promise<T[]> {
@@ -151,7 +161,8 @@ export function intelDiscoveryService(db: Db) {
 
     // Get existing slugs to filter out already-tracked companies
     const existing = await rawQuery<{ slug: string }>(
-      sql`SELECT slug FROM intel_companies`,
+      // Taken-down entries count as known, so discovery never adds them back.
+      sql`SELECT slug FROM intel_companies UNION SELECT slug FROM intel_companies_removed`,
     );
     const existingSlugs = new Set(existing.map((r) => r.slug));
 
@@ -189,7 +200,7 @@ export function intelDiscoveryService(db: Db) {
       discovered++;
 
       try {
-        if (candidate.score >= AUTO_ADD_THRESHOLD) {
+        if (shouldAutoAdd(candidate)) {
           // Auto-add high-confidence discoveries
           await db.execute(sql`
             INSERT INTO intel_companies (slug, name, category, directory, description, website, coingecko_id, github_org, subreddit, twitter_handle, rss_feeds)
