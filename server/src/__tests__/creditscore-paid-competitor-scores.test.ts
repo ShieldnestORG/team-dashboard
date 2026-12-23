@@ -163,7 +163,7 @@ describe("paid reports carry real competitor scores", () => {
   });
 
   it("a scheduled rescan stores and emails them", async () => {
-    await subscriptionRow("starter_monthly", { status: "active" });
+    await subscriptionRow("starter_monthly", { status: "active", firstReportEmailedAt: new Date() });
     await runScheduledScans(testDb.db, { competitorAudit: goodRivals() });
     const sent = await emailed();
     expect(sent.kind).toBe("monthly_report");

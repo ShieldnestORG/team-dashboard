@@ -15,6 +15,7 @@ import type { Db } from "@paperclipai/db";
 import { creditscoreReports, creditscoreSubscriptions } from "@paperclipai/db";
 import { registerCronJob } from "./cron-registry.js";
 import {
+  FIRST_REPORT_RETRY_AFTER_MS,
   creditscoreService,
   isDegradedAuditResult,
   type CreditscoreServiceDeps,
@@ -36,13 +37,13 @@ async function runScheduledScans(db: Db, deps?: CreditscoreServiceDeps): Promise
   const svc = creditscoreService(db, deps);
   const now = Date.now();
 
+  // A stored report is not a delivered one: send any first report still owed.
+  await svc.retryFirstReports().catch((err) => {
+    logger.error({ err }, "creditscore:scan — first-report retry failed");
+  });
+
   const dueSubs = await db
-    .select({
-      id: creditscoreSubscriptions.id,
-      tier: creditscoreSubscriptions.tier,
-      domain: creditscoreSubscriptions.domain,
-      email: creditscoreSubscriptions.email,
-    })
+    .select()
     .from(creditscoreSubscriptions)
     .where(
       and(
@@ -113,6 +114,12 @@ async function runScheduledScans(db: Db, deps?: CreditscoreServiceDeps): Promise
           );
           continue;
         }
+        // Nothing was stored for this customer before and nothing was mailed
+        // (the first audit was lost or degraded): this one goes as the welcome.
+        if (!sub.firstReportEmailedAt && !last[0]) {
+          await svc.deliverOwedReport(sub, result);
+          continue;
+        }
         // Score-drop alert takes priority over the regular monthly report.
         if (
           typeof previousScore === "number" &&
@@ -166,6 +173,13 @@ export function startCreditscoreCrons(db: Db): void {
     sourceFile: "creditscore-crons.ts",
     handler: () => runScheduledScans(db),
   });
+  // A restart is what loses a first email, so also look once after boot, late
+  // enough that a report stored just before the restart is old enough to retry.
+  setTimeout(() => {
+    void creditscoreService(db)
+      .retryFirstReports()
+      .catch((err) => logger.error({ err }, "creditscore: first-report retry after boot failed"));
+  }, FIRST_REPORT_RETRY_AFTER_MS + 60_000).unref();
 }
 
 // Export for testing / manual trigger from services/creditscore.scheduleScans.

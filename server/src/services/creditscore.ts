@@ -1,6 +1,7 @@
-import { and, desc, eq, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, like, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
+  alertEvents,
   creditscorePlans,
   creditscoreReports,
   creditscoreSubscriptions,
@@ -72,6 +73,15 @@ const SUCCESS_PAGE_BY_TIER: Record<string, string> = {
 // Ceiling for all of one report's competitor scoring, above the five
 // per-competitor limits (90 s each). Past it the report goes out unscored.
 const COMPETITOR_SCORING_TIMEOUT_MS = 8 * 60_000;
+
+// A first report still unmailed is retried once it is older than the longest
+// possible delivery (audit plus scoring) and until it is too old to be welcome.
+export const FIRST_REPORT_RETRY_AFTER_MS = 15 * 60_000;
+const FIRST_REPORT_RETRY_WINDOW_MS = 7 * 24 * 60 * 60_000;
+// Purchases that may be mailed: not unpaid, behind on payment or cancelled.
+const PAID_STATUSES = ["active", "fulfilled"];
+
+type SubscriptionRow = typeof creditscoreSubscriptions.$inferSelect;
 
 export interface CreditscoreServiceDeps {
   // Overrides for tests; the defaults are scoreCompetitors' own.
@@ -267,7 +277,7 @@ export function creditscoreService(db: Db, deps: CreditscoreServiceDeps = {}) {
       subscriptionId: subId,
       email: args.email,
     })
-      .then(({ result }) => {
+      .then(async ({ result }) => {
         if (!result) return;
         if (isDegradedAuditResult(result)) {
           logger.warn(
@@ -276,26 +286,7 @@ export function creditscoreService(db: Db, deps: CreditscoreServiceDeps = {}) {
           );
           return;
         }
-        const kind =
-          plan.tier === "report"
-            ? "one_time_report"
-            : plan.tier === "pro"
-              ? "welcome_pro"
-              : plan.tier === "growth"
-                ? "welcome_growth"
-                : "welcome_starter";
-        void sendCreditscoreEmail({
-          kind,
-          to: args.email,
-          data: {
-            url: result.url,
-            score: result.score,
-            breakdown: result.breakdown,
-            competitors: result.competitors,
-            recommendations: result.recommendations,
-            scanFrequency: plan.tier === "pro" ? "weekly" : "monthly",
-          },
-        });
+        await sendFirstReport(subId, result);
       })
       .catch((err) => {
         logger.error({ err, subId }, "creditscore: comp grant initial audit failed");
@@ -490,7 +481,13 @@ export function creditscoreService(db: Db, deps: CreditscoreServiceDeps = {}) {
       return;
     }
 
-    const sale = { tier: sub.tier, domain: sub.domain, email: sub.email, sessionId: session.id };
+    const sale = {
+      tier: sub.tier,
+      domain: sub.domain,
+      email: sub.email,
+      sessionId: session.id,
+      subscriptionId: sub.id,
+    };
     sendProductAlert(
       "creditscore_sale",
       session.id,
@@ -511,6 +508,7 @@ export function creditscoreService(db: Db, deps: CreditscoreServiceDeps = {}) {
     domain?: string | null;
     email?: string | null;
     sessionId: string;
+    subscriptionId?: string;
   }
 
   function saleLines(sale: Sale): string {
@@ -519,6 +517,7 @@ export function creditscoreService(db: Db, deps: CreditscoreServiceDeps = {}) {
       `Domain: ${sale.domain ?? "unknown"}`,
       `Buyer email: ${sale.email || "none"}`,
       `Stripe checkout session: ${sale.sessionId}`,
+      ...(sale.subscriptionId ? [`Subscription: ${sale.subscriptionId}`] : []),
     ].join("\n");
   }
 
@@ -552,32 +551,141 @@ export function creditscoreService(db: Db, deps: CreditscoreServiceDeps = {}) {
         );
       }
       if (!sub.email) return alertFulfilmentFailed(sale, "no buyer email on the session, so the report was not sent");
-      const kind =
-        sub.tier === "report"
-          ? "one_time_report"
-          : sub.tier === "pro"
-            ? "welcome_pro"
-            : sub.tier === "growth"
-              ? "welcome_growth"
-              : "welcome_starter";
-      const messageId = await sendCreditscoreEmail({
-        kind,
-        to: sub.email,
-        data: {
-          url: result.url,
-          score: result.score,
-          breakdown: result.breakdown,
-          competitors: result.competitors,
-          recommendations: result.recommendations,
-          scanFrequency: sub.tier === "pro" ? "weekly" : "monthly",
-        },
-      });
-      if (!messageId) {
+      if ((await sendFirstReport(sub.id, result)) === "not_confirmed") {
         alertFulfilmentFailed(sale, "the report email was not confirmed as sent by the storefront (see server logs)");
       }
     } catch (err) {
       logger.error({ err, subId: sub.id }, "creditscore: initial audit after checkout failed");
       alertFulfilmentFailed(sale, `the report could not be made (${safeErrorCode(err)}; see server logs)`);
+    }
+  }
+
+  // The only place a first report is mailed. The row lock lets one sender
+  // through at a time and a crash releases it; the marker is written only when
+  // the storefront confirms. A crash between the two means a repeat, not a loss.
+  async function sendFirstReport(
+    subId: string,
+    report: AuditResult,
+  ): Promise<"sent" | "not_confirmed" | "skipped"> {
+    return db.transaction(async (tx) => {
+      const [sub] = await tx
+        .select()
+        .from(creditscoreSubscriptions)
+        .where(
+          and(
+            eq(creditscoreSubscriptions.id, subId),
+            isNull(creditscoreSubscriptions.firstReportEmailedAt),
+            inArray(creditscoreSubscriptions.status, PAID_STATUSES),
+          ),
+        )
+        // Not "for update": that would also block new report rows for this sub.
+        .for("no key update");
+      if (!sub?.email) return "skipped";
+      const messageId = await sendCreditscoreEmail({
+        kind:
+          sub.tier === "report"
+            ? "one_time_report"
+            : sub.tier === "pro"
+              ? "welcome_pro"
+              : sub.tier === "growth"
+                ? "welcome_growth"
+                : "welcome_starter",
+        to: sub.email,
+        messageId: `first-report:${sub.id}`,
+        data: {
+          url: report.url,
+          score: report.score,
+          breakdown: report.breakdown,
+          competitors: report.competitors,
+          recommendations: report.recommendations,
+          scanFrequency: sub.tier === "pro" ? "weekly" : "monthly",
+        },
+      });
+      if (!messageId) return "not_confirmed";
+      await tx
+        .update(creditscoreSubscriptions)
+        .set({ firstReportEmailedAt: new Date() })
+        .where(eq(creditscoreSubscriptions.id, sub.id));
+      return "sent";
+    });
+  }
+
+  // Refunds are not recorded on these rows, so Stripe is asked before a late
+  // send. Only one-time checkouts store a payment intent.
+  async function isRefunded(paymentIntentId: string | null): Promise<boolean> {
+    if (!paymentIntentId) return false;
+    const intent = await stripeRequest<{
+      latest_charge?: { refunded?: boolean; amount_refunded?: number; disputed?: boolean } | null;
+    }>("GET", `/payment_intents/${paymentIntentId}?expand[]=latest_charge`);
+    const charge = intent.latest_charge;
+    return Boolean(charge && (charge.refunded || charge.amount_refunded || charge.disputed));
+  }
+
+  // One "still not delivered" alert per purchase per day, counting the one
+  // raised at checkout. Read from alert_events so a restart does not reset it.
+  async function alertStillOwed(sale: Sale, why: string): Promise<void> {
+    const [recent] = await db
+      .select({ id: alertEvents.id })
+      .from(alertEvents)
+      .where(
+        and(
+          eq(alertEvents.type, "creditscore_fulfilment_failed"),
+          like(alertEvents.body, `%Subscription: ${sale.subscriptionId}%`),
+          gt(alertEvents.createdAt, new Date(Date.now() - 24 * 60 * 60_000)),
+        ),
+      )
+      .limit(1);
+    if (!recent) alertFulfilmentFailed(sale, why);
+  }
+
+  // A first report mailed after checkout's own attempt, from a report already
+  // made. Never throws.
+  async function deliverOwedReport(sub: SubscriptionRow, report: AuditResult): Promise<void> {
+    const sale = {
+      tier: sub.tier,
+      domain: sub.domain,
+      email: sub.email,
+      sessionId: sub.stripeCheckoutSessionId ?? sub.id,
+      subscriptionId: sub.id,
+    };
+    try {
+      if (await isRefunded(sub.stripePaymentIntentId)) return;
+      if ((await sendFirstReport(sub.id, report)) === "not_confirmed") {
+        await alertStillOwed(sale, "the report email is still not confirmed as sent; it will be retried");
+      }
+    } catch (err) {
+      logger.error({ err, subId: sub.id }, "creditscore: first-report retry failed");
+      await alertStillOwed(sale, `the report email retry failed (${safeErrorCode(err)}; see server logs)`).catch(
+        (alertErr) => logger.error({ err: alertErr, subId: sub.id }, "creditscore: could not raise the alert"),
+      );
+    }
+  }
+
+  // Mails every stored first report that never went out (a restart mid-scoring,
+  // a failed send). No new audit.
+  async function retryFirstReports(): Promise<void> {
+    const owed = await db
+      .selectDistinctOn([creditscoreSubscriptions.id], {
+        sub: creditscoreSubscriptions,
+        report: creditscoreReports.resultJson,
+        reportedAt: creditscoreReports.createdAt,
+      })
+      .from(creditscoreSubscriptions)
+      .innerJoin(creditscoreReports, eq(creditscoreReports.subscriptionId, creditscoreSubscriptions.id))
+      .where(
+        and(
+          isNull(creditscoreSubscriptions.firstReportEmailedAt),
+          inArray(creditscoreSubscriptions.status, PAID_STATUSES),
+          eq(creditscoreReports.status, "complete"),
+        ),
+      )
+      // The oldest complete report of each purchase is its first report.
+      .orderBy(creditscoreSubscriptions.id, asc(creditscoreReports.createdAt));
+
+    for (const { sub, report, reportedAt } of owed) {
+      const age = Date.now() - reportedAt.getTime();
+      if (!sub.email || age < FIRST_REPORT_RETRY_AFTER_MS || age > FIRST_REPORT_RETRY_WINDOW_MS) continue;
+      await deliverOwedReport(sub, report as unknown as AuditResult);
     }
   }
 
@@ -833,6 +941,8 @@ export function creditscoreService(db: Db, deps: CreditscoreServiceDeps = {}) {
   }
 
   return {
+    retryFirstReports,
+    deliverOwedReport,
     listPlans,
     getPlanBySlug,
     getReport,
