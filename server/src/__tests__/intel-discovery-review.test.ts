@@ -4,9 +4,19 @@
 import express from "express";
 import request from "supertest";
 import { sql } from "drizzle-orm";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { useLocalServer } from "./helpers/supertest-server.js";
 import { realDbAvailable, startRealTestDb } from "./helpers/real-test-db.js";
+
+// The route file reads the machine key once, when it is first loaded, so the
+// key has to be in place before the import below.
+const savedKey = vi.hoisted(() => {
+  const before = process.env.INTEL_INGEST_KEY;
+  process.env.INTEL_INGEST_KEY = "machine-key-for-test";
+  return before;
+});
+
+// eslint-disable-next-line import/first
 import { intelRoutes } from "../routes/intel.js";
 
 const describeDb = realDbAvailable ? describe : describe.skip;
@@ -17,7 +27,6 @@ describeDb("directory review queue (real SQL)", () => {
   let cleanup: (() => Promise<void>) | null = null;
   let board: express.Express;
   let anon: express.Express;
-  const savedKey = process.env.INTEL_INGEST_KEY;
 
   const mk = (actor: unknown) => {
     const app = express();
@@ -31,7 +40,6 @@ describeDb("directory review queue (real SQL)", () => {
   };
 
   beforeAll(async () => {
-    process.env.INTEL_INGEST_KEY = "machine-key-for-test";
     ({ db, cleanup } = await startRealTestDb("intel-discovery-review-"));
     board = mk({ type: "board", userId: "u1" });
     anon = mk({ type: "none" });
@@ -74,8 +82,10 @@ describeDb("directory review queue (real SQL)", () => {
 
   it("refuses a visitor and the machine ingest key on all four routes", async () => {
     const id = await queue("alpha");
+    // Control: the key is real. A route that still takes it answers 200.
+    expect((await request(local.via(anon)).get("/intel/nitter/instances").set({ "x-intel-key": "machine-key-for-test" })).status).toBe(200);
     for (const app of [anon]) {
-      for (const hdr of [{}, { "x-ingest-key": "machine-key-for-test" }, { authorization: "Bearer machine-key-for-test" }]) {
+      for (const hdr of [{}, { "x-intel-key": "machine-key-for-test" }, { authorization: "Bearer machine-key-for-test" }]) {
         expect((await request(local.via(app)).get("/intel/discoveries").set(hdr)).status).toBe(401);
         expect((await request(local.via(app)).post(`/intel/discoveries/${id}/approve`).set(hdr)).status).toBe(401);
         expect((await request(local.via(app)).post(`/intel/discoveries/${id}/reject`).set(hdr)).status).toBe(401);
