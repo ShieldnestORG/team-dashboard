@@ -242,33 +242,85 @@ export function intelRoutes(db: Db) {
 
   // ---- Discovery endpoints ----
 
-  router.get("/discoveries", requireIngestKeyOrBoard, async (_req, res) => {
+  // The review queue. Approving puts a project on the public directory, so
+  // these four need a signed-in dashboard user; the machine ingest key that
+  // the feed jobs use is not enough (it was until 2026-12-23).
+  function requireBoard(
+    req: import("express").Request,
+    res: import("express").Response,
+    next: import("express").NextFunction,
+  ) {
+    if (req.actor?.type === "board") {
+      next();
+      return;
+    }
+    res.status(401).json({ error: "Sign in to review directory entries." });
+  }
+  const reportId = (v: unknown): number | null => {
+    const n = typeof v === "number" ? v : typeof v === "string" && /^\d{1,12}$/.test(v) ? Number(v) : NaN;
+    return Number.isSafeInteger(n) && n > 0 ? n : null;
+  };
+
+  router.get("/discoveries", requireBoard, async (req, res) => {
     try {
-      const discoveries = await discovery.listDiscoveries();
-      res.json({ discoveries });
+      const one = (v: unknown) => (typeof v === "string" ? v : undefined);
+      const result = await discovery.listDiscoveries({
+        directory: one(req.query.directory),
+        q: one(req.query.q),
+        limit: parseInt(one(req.query.limit) ?? "25", 10) || 25,
+        offset: parseInt(one(req.query.offset) ?? "0", 10) || 0,
+      });
+      res.json(result);
     } catch (err) {
       logger.error({ err }, "Intel discoveries list error");
       res.status(500).json({ error: "Failed to list discoveries" });
     }
   });
 
-  router.post("/discoveries/:id/approve", requireIngestKeyOrBoard, async (req, res) => {
+  router.post("/discoveries/reject-bulk", requireBoard, async (req, res) => {
+    const raw = (req.body as { ids?: unknown } | undefined)?.ids;
+    if (!Array.isArray(raw) || raw.length === 0 || raw.length > 100) {
+      res.status(400).json({ error: "ids must be a list of 1 to 100 entries." });
+      return;
+    }
+    const ids = raw.map(reportId);
+    if (ids.some((n) => n === null)) {
+      res.status(400).json({ error: "ids must be whole numbers." });
+      return;
+    }
     try {
-      const result = await discovery.approveDiscovery(parseInt(req.params.id as string, 10));
-      res.json(result);
+      res.json(await discovery.rejectDiscoveries(ids as number[]));
     } catch (err) {
-      logger.error({ err }, "Intel discovery approve error");
-      res.status(500).json({ success: false, error: String(err) });
+      logger.error({ err }, "Intel discovery bulk reject error");
+      res.status(500).json({ success: false, error: "Could not reject the entries." });
     }
   });
 
-  router.post("/discoveries/:id/reject", requireIngestKeyOrBoard, async (req, res) => {
+  router.post("/discoveries/:id/approve", requireBoard, async (req, res) => {
+    const id = reportId(req.params.id as string);
+    if (id === null) {
+      res.status(400).json({ error: "Not a valid entry." });
+      return;
+    }
     try {
-      const result = await discovery.rejectDiscovery(parseInt(req.params.id as string, 10));
-      res.json(result);
+      res.json(await discovery.approveDiscovery(id));
+    } catch (err) {
+      logger.error({ err }, "Intel discovery approve error");
+      res.status(500).json({ success: false, error: "Could not approve the entry." });
+    }
+  });
+
+  router.post("/discoveries/:id/reject", requireBoard, async (req, res) => {
+    const id = reportId(req.params.id as string);
+    if (id === null) {
+      res.status(400).json({ error: "Not a valid entry." });
+      return;
+    }
+    try {
+      res.json(await discovery.rejectDiscovery(id));
     } catch (err) {
       logger.error({ err }, "Intel discovery reject error");
-      res.status(500).json({ success: false, error: String(err) });
+      res.status(500).json({ success: false, error: "Could not reject the entry." });
     }
   });
 

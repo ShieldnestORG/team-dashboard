@@ -499,6 +499,21 @@ interface IngestResponse {
 
 ---
 
+## Review queue (signed-in dashboard users only)
+
+Since 2026-12-23 the discovery job adds nothing to the directory by itself. Each
+suggested project waits in `intel_reports` (`report_type = 'discovery'`) until a
+signed-in dashboard user approves or rejects it on the **Intel → Review suggested
+entries** screen (`/intel/discoveries` in the dashboard). The machine ingest key
+is refused on these four routes (401); until 2026-12-23 it was accepted.
+
+| Route | Does |
+|---|---|
+| `GET /api/intel/discoveries?directory=&q=&limit=&offset=` | `{ discoveries, total }`: one row per project (latest copy), newest first, leaving out projects already listed or removed. `limit` 1-100, default 25. |
+| `POST /api/intel/discoveries/:id/approve` | Adds the project to `intel_companies` and deletes every queued copy of it. `{ success: false, error }` if it was removed before. |
+| `POST /api/intel/discoveries/:id/reject` | Records the project in `intel_companies_removed` (`removed_reason = 'rejected in review, never listed'`) so it is never suggested again, and deletes every queued copy. |
+| `POST /api/intel/discoveries/reject-bulk` | Body `{ ids: number[] }`, 1 to 100. `{ success, rejected }`. There is no bulk approve. |
+
 ## Categories
 
 The 114 tracked companies are organized into 12 categories:

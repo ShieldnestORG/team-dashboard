@@ -33,6 +33,12 @@ describe("a removed entry stays off the public surfaces", () => {
     }
   });
 
+  it("the job does not queue a project that is already waiting for review", () => {
+    const disc = read("../services/intel-discovery.ts");
+    const known = disc.slice(disc.indexOf("SELECT slug FROM intel_companies\n"), disc.indexOf("SELECT slug FROM intel_companies\n") + 400);
+    expect(known).toContain("report_type = 'discovery'");
+  });
+
   it("approve and seed both look at the removed table", () => {
     const disc = read("../services/intel-discovery.ts");
     expect(disc.slice(disc.indexOf("async function approveDiscovery"))).toContain("intel_companies_removed");

@@ -164,7 +164,11 @@ export function intelDiscoveryService(db: Db) {
     // Get existing slugs to filter out already-tracked companies
     const existing = await rawQuery<{ slug: string }>(
       // Taken-down entries count as known, so discovery never adds them back.
-      sql`SELECT slug FROM intel_companies UNION SELECT slug FROM intel_companies_removed`,
+      // A project already waiting in the review queue is known too: until
+      // 2026-12-23 it was queued again on every run (17,537 rows for 1,542 projects).
+      sql`SELECT slug FROM intel_companies
+          UNION SELECT slug FROM intel_companies_removed
+          UNION SELECT body::jsonb->>'slug' FROM intel_reports WHERE report_type = 'discovery' AND body::jsonb->>'slug' IS NOT NULL`,
     );
     const existingSlugs = new Set(existing.map((r) => r.slug));
 
@@ -266,14 +270,60 @@ export function intelDiscoveryService(db: Db) {
 
   // ------ List pending discoveries ------
 
-  async function listDiscoveries() {
-    return rawQuery(sql`
-      SELECT id, headline, body, source_url, captured_at
-      FROM intel_reports
-      WHERE report_type = 'discovery'
-      ORDER BY captured_at DESC
-      LIMIT 50
-    `);
+  // One row per suggested project (the job queued the same project again on
+  // every run until 2026-12-23), newest first, leaving out anything already on
+  // the directory or taken off it.
+  async function listDiscoveries(opts: { directory?: string; q?: string; limit?: number; offset?: number } = {}) {
+    const limit = Math.min(Math.max(1, opts.limit ?? 25), 100);
+    const offset = Math.max(0, opts.offset ?? 0);
+    const directory = opts.directory?.trim() || null;
+    const q = opts.q?.trim() ? `%${opts.q.trim().slice(0, 100).replace(/[\\%_]/g, "\\$&")}%` : null;
+
+    const pending = sql`
+      WITH d AS (
+        SELECT id, body::jsonb AS b, captured_at
+        FROM intel_reports WHERE report_type = 'discovery'
+      ), latest AS (
+        SELECT DISTINCT ON (b->>'slug') id, b, b->>'slug' AS slug, captured_at AS last_seen
+        FROM d ORDER BY b->>'slug', captured_at DESC
+      ), agg AS (
+        SELECT b->>'slug' AS slug, MIN(captured_at) AS first_seen, COUNT(*) AS times_seen
+        FROM d GROUP BY 1
+      )
+      SELECT l.id, l.slug, l.b, l.last_seen, a.first_seen, a.times_seen
+      FROM latest l JOIN agg a ON a.slug = l.slug
+      WHERE l.slug IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM intel_companies c WHERE c.slug = l.slug)
+        AND NOT EXISTS (SELECT 1 FROM intel_companies_removed x WHERE x.slug = l.slug)
+        AND (${directory}::text IS NULL OR l.b->>'directory' = ${directory})
+        AND (${q}::text IS NULL OR l.b->>'name' ILIKE ${q} OR l.b->>'description' ILIKE ${q} OR l.slug ILIKE ${q})
+    `;
+
+    const rows = await rawQuery<{
+      id: number; slug: string; b: Record<string, any>; last_seen: string; first_seen: string; times_seen: string;
+    }>(sql`SELECT * FROM (${pending}) p ORDER BY p.last_seen DESC, p.id DESC LIMIT ${limit} OFFSET ${offset}`);
+    const totalRows = await rawQuery<{ total: string }>(sql`SELECT COUNT(*) AS total FROM (${pending}) p`);
+
+    const str = (v: unknown) => (typeof v === "string" && v.length > 0 ? v : null);
+    return {
+      total: Number(totalRows[0]?.total ?? 0),
+      discoveries: rows.map((r) => ({
+        id: Number(r.id),
+        slug: r.slug,
+        name: str(r.b.name) ?? r.slug,
+        directory: str(r.b.directory) ?? "",
+        category: str(r.b.category) ?? "",
+        description: str(r.b.description),
+        website: str(r.b.website),
+        score: Number(r.b.score ?? 0),
+        sources: Array.isArray(r.b.sources) ? r.b.sources.filter((x: unknown) => typeof x === "string") : [],
+        coingeckoId: str(r.b.data_sources?.coingecko_id),
+        githubOrg: str(r.b.data_sources?.github_org),
+        firstSeen: r.first_seen,
+        lastSeen: r.last_seen,
+        timesSeen: Number(r.times_seen),
+      })),
+    };
   }
 
   // ------ Approve a discovery ------
@@ -313,23 +363,57 @@ export function intelDiscoveryService(db: Db) {
       ON CONFLICT (slug) DO NOTHING
     `);
 
-    // Remove the discovery report
-    await db.execute(sql`DELETE FROM intel_reports WHERE id = ${reportId}`);
+    // Remove every queued copy of this project, not only the one clicked.
+    await db.execute(sql`
+      DELETE FROM intel_reports
+      WHERE report_type = 'discovery' AND (id = ${reportId} OR body::jsonb->>'slug' = ${data.slug})
+    `);
 
     return { success: true, slug: data.slug };
   }
 
   // ------ Reject a discovery ------
 
+  // A rejected project goes into intel_companies_removed, so the job never
+  // suggests it again, and every queued copy of it leaves the queue.
   async function rejectDiscovery(reportId: number) {
-    await db.execute(sql`DELETE FROM intel_reports WHERE id = ${reportId}`);
-    return { success: true };
+    const rows = await rawQuery<{ body: string }>(
+      sql`SELECT body FROM intel_reports WHERE id = ${reportId} AND report_type = 'discovery' LIMIT 1`,
+    );
+    if (rows.length === 0) return { success: false, error: "Discovery not found" };
+    const data = JSON.parse(rows[0]!.body);
+    const slug = typeof data.slug === "string" ? data.slug : null;
+
+    if (slug) {
+      await db.execute(sql`
+        INSERT INTO intel_companies_removed (slug, name, category, directory, description, website, coingecko_id, github_org, rss_feeds, removed_reason)
+        SELECT ${slug}, ${data.name ?? slug}, ${data.category ?? ""}, ${data.directory ?? ""}, ${data.description ?? ""}, ${data.website ?? ""},
+               ${data.data_sources?.coingecko_id ?? null}, ${data.data_sources?.github_org ?? null}, '[]'::jsonb,
+               'rejected in review, never listed'
+        WHERE NOT EXISTS (SELECT 1 FROM intel_companies_removed WHERE slug = ${slug})
+      `);
+    }
+    await db.execute(sql`
+      DELETE FROM intel_reports
+      WHERE report_type = 'discovery' AND (id = ${reportId} OR body::jsonb->>'slug' = ${slug})
+    `);
+    return { success: true, slug };
+  }
+
+  async function rejectDiscoveries(reportIds: number[]) {
+    let rejected = 0;
+    for (const id of reportIds) {
+      const r = await rejectDiscovery(id);
+      if (r.success) rejected++;
+    }
+    return { success: true, rejected };
   }
 
   return {
     discoverNewProjects,
     listDiscoveries,
     approveDiscovery,
+    rejectDiscoveries,
     rejectDiscovery,
   };
 }
