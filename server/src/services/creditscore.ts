@@ -80,6 +80,14 @@ function rawDataForDb(result: AuditResult): RawScrape[] | null {
   return result.rawData && result.rawData.length > 0 ? result.rawData : null;
 }
 
+// Where Stripe returns the buyer: the storefront has a page per subscription
+// tier, and one shared page for every other tier.
+const STOREFRONT_URL = "https://creditscore.coherencedaddy.com";
+const SUCCESS_PAGE_BY_TIER: Record<string, string> = {
+  starter: "starter-success",
+  growth: "growth-success",
+};
+
 export function creditscoreService(db: Db) {
   async function listPlans() {
     return db
@@ -143,11 +151,11 @@ export function creditscoreService(db: Db) {
     const successUrl =
       args.successUrl ||
       process.env.CREDITSCORE_SUCCESS_URL ||
-      "https://creditscore.coherencedaddy.com/creditscore-home/success?session_id={CHECKOUT_SESSION_ID}";
+      `${STOREFRONT_URL}/creditscore-home/${SUCCESS_PAGE_BY_TIER[plan.tier] ?? "success"}?session_id={CHECKOUT_SESSION_ID}`;
     const cancelUrl =
       args.cancelUrl ||
       process.env.CREDITSCORE_CANCEL_URL ||
-      "https://creditscore.coherencedaddy.com/";
+      `${STOREFRONT_URL}/?checkout=canceled`;
 
     const mode = plan.billingInterval === "one_time" ? "payment" : "subscription";
 

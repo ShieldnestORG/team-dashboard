@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { creditscorePlans, creditscoreReports, creditscoreSubscriptions } from "@paperclipai/db";
 import {
@@ -261,14 +261,37 @@ describe("the owner hears about every sale and every failed delivery (SS-6)", ()
 });
 
 describe("where Stripe returns the buyer (SS-4)", () => {
-  it("defaults to the live success page and product page when no env is set", async () => {
+  afterEach(() => {
     delete process.env.CREDITSCORE_SUCCESS_URL;
     delete process.env.CREDITSCORE_CANCEL_URL;
-    await creditscoreService(testDb.db).createCheckout({ tier: "report_onetime", url: "https://acme.test" });
-    expect((mocks.stripeRequest.mock.calls[0] as unknown[])[2]).toMatchObject({
-      success_url:
-        "https://creditscore.coherencedaddy.com/creditscore-home/success?session_id={CHECKOUT_SESSION_ID}",
-      cancel_url: "https://creditscore.coherencedaddy.com/",
+  });
+
+  async function sentToStripe(planSlug: string) {
+    await creditscoreService(testDb.db).createCheckout({ tier: planSlug, url: "https://acme.test" });
+    return (mocks.stripeRequest.mock.calls[0] as unknown[])[2];
+  }
+
+  it.each([
+    ["report_onetime", "success"],
+    ["starter_monthly", "starter-success"],
+    ["growth_monthly", "growth-success"],
+    ["growth_annual", "growth-success"],
+    ["pro_monthly", "success"],
+  ])("%s returns to its own page when no env is set", async (slug, page) => {
+    delete process.env.CREDITSCORE_SUCCESS_URL;
+    delete process.env.CREDITSCORE_CANCEL_URL;
+    expect(await sentToStripe(slug)).toMatchObject({
+      success_url: `https://creditscore.coherencedaddy.com/creditscore-home/${page}?session_id={CHECKOUT_SESSION_ID}`,
+      cancel_url: "https://creditscore.coherencedaddy.com/?checkout=canceled",
+    });
+  });
+
+  it("lets a set env var override every tier", async () => {
+    process.env.CREDITSCORE_SUCCESS_URL = "https://example.test/ok";
+    process.env.CREDITSCORE_CANCEL_URL = "https://example.test/no";
+    expect(await sentToStripe("starter_monthly")).toMatchObject({
+      success_url: "https://example.test/ok",
+      cancel_url: "https://example.test/no",
     });
   });
 });
