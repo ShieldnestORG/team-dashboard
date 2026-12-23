@@ -19,6 +19,7 @@ import {
 import { runAudit, type AuditResult } from "../routes/audit.js";
 import { logger } from "../middleware/logger.js";
 import { assertPublicHttpUrl } from "../lib/ssrf-guard.js";
+import { isDegradedAuditResult } from "../lib/audit-degraded.js";
 
 const COMPETITORS_PER_TIER: Record<string, number> = {
   growth: 3,
@@ -158,12 +159,13 @@ export function creditscoreCompetitorAgent(db: Db) {
         .returning({ id: creditscoreCompetitorScans.id });
 
       const result = await auditOnce(competitorUrl);
-      if (!result) {
+      // An empty crawl still produces a number; it is not the competitor's score.
+      if (!result || isDegradedAuditResult(result)) {
         await db
           .update(creditscoreCompetitorScans)
           .set({
             status: "failed",
-            auditJson: { error: "runAudit returned no result" },
+            auditJson: { error: result ? "crawl came back empty" : "runAudit returned no result" },
             updatedAt: new Date(),
           })
           .where(eq(creditscoreCompetitorScans.id, row!.id));

@@ -1,6 +1,11 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
-import { creditscorePlans, creditscoreReports, creditscoreSubscriptions } from "@paperclipai/db";
+import {
+  creditscoreCompetitorScans,
+  creditscorePlans,
+  creditscoreReports,
+  creditscoreSubscriptions,
+} from "@paperclipai/db";
 import {
   startNoPgvectorTestDatabase,
   type NoPgvectorTestDatabase,
@@ -38,6 +43,8 @@ import { creditscoreService } from "../services/creditscore.js";
 import { runScheduledScans } from "../services/creditscore-crons.js";
 // eslint-disable-next-line import/first
 import { scoreCompetitors, type AuditResult } from "../routes/audit.js";
+// eslint-disable-next-line import/first
+import { creditscoreCompetitorAgent } from "../services/creditscore-competitor-agent.js";
 
 let testDb: NoPgvectorTestDatabase;
 
@@ -84,6 +91,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   process.env.STRIPE_WEBHOOK_SECRET_CREDITSCORE = "whsec_test";
   buyerAudit();
+  await testDb.db.delete(creditscoreCompetitorScans);
   await testDb.db.delete(creditscoreReports);
   await testDb.db.delete(creditscoreSubscriptions);
 });
@@ -237,6 +245,33 @@ describe("paid reports carry real competitor scores", () => {
       { domain: "localhost", score: null },
     ]);
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("monthly competitor scans", () => {
+  it("record no score for a crawl that came back empty", async () => {
+    await subscriptionRow("growth_monthly", { status: "active" });
+    const [sub] = await testDb.db.select().from(creditscoreSubscriptions);
+    await testDb.db.insert(creditscoreReports).values({
+      subscriptionId: sub!.id,
+      domain: "acme.test",
+      status: "complete",
+      score: 61,
+      resultJson: { competitors: unscored() },
+    });
+    mocks.runAudit.mockImplementation(async (url: string, emit: (ev: unknown) => void) => {
+      const rawData = [{ url, markdown: url.includes("rival-one") ? "" : "x".repeat(400), metadata: {} }];
+      emit({ type: "complete", result: audit(url, 30, { rawData }) });
+    });
+
+    expect(await creditscoreCompetitorAgent(testDb.db).scanForSubscription(sub!.id)).toEqual({
+      scanned: 1,
+      skipped: 1,
+    });
+    const scans = await testDb.db.select().from(creditscoreCompetitorScans);
+    expect(
+      Object.fromEntries(scans.map((r) => [r.competitorDomain, [r.status, r.competitorScore]])),
+    ).toEqual({ "rival-one.com": ["failed", null], "rival-two.io": ["complete", 30] });
   });
 });
 
