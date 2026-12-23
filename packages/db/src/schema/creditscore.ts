@@ -56,6 +56,8 @@ export const creditscoreSubscriptions = pgTable(
     // Set when an admin comps the subscription (gives it away free). Null for paid subs.
     compReason: text("comp_reason"),
     grantedByUserId: uuid("granted_by_user_id"),
+    // When the first report email was confirmed sent. Null = still owed.
+    firstReportEmailedAt: timestamp("first_report_emailed_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

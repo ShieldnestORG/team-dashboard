@@ -229,8 +229,7 @@ Same semantics as content-drafts counterparts. `delivered` marks the impl as ins
   degraded stays `null`; the buyer's report is sent regardless. This can add up to about
   7.5 minutes before the email (8 minutes is the hard ceiling, after which it goes out unscored).
   The Stripe webhook has already answered by then.
-- A server restart during scoring keeps the stored report but loses that email. Nothing retries it:
-  a subscription is next mailed at its next rescan, a one-time report not at all.
+- A restart during scoring delays that email; it does not lose it (see "First report email" below).
 - A degraded buyer report is not emailed, so its competitors are not audited.
 - The monthly competitor scans below are separate and audit again on their own.
 
@@ -240,6 +239,23 @@ URL that leads to a private address is refused. Mapped pages are scraped only if
 audited host or its `www` form and pass the same check. A competitor whose site the server cannot
 reach itself is not crawled; a buyer's or free audit still is. This is best effort: Firecrawl makes
 its own request afterwards.
+
+**First report email.** `creditscore_subscriptions.first_report_emailed_at` (migration 0162) is set
+only when the storefront confirms the send; null means the email is still owed.
+
+- **Retry:** at the start of every `creditscore:scan`, and once 16 minutes after boot. It mails the
+  oldest stored `complete` report of a purchase, with competitor scores as stored (`null` allowed)
+  and no new audit, when that report is older than 15 minutes and younger than 7 days.
+- **Who:** `active` or `fulfilled` only. Never `pending`, `past_due` or `canceled`. A one-time
+  charge is checked with Stripe first; a refunded or disputed one is not mailed, and if the check
+  fails nothing is sent. A subscription refunded but not canceled is not detected.
+- **No double send:** every first-report send holds a row lock. A crash after the storefront
+  accepted the mail but before the marker was saved, or a callback that times out after the mail
+  left, sends it again: the storefront does not de-duplicate on `messageId`.
+- **Alerts:** `creditscore_fulfilment_failed` at most once per purchase per day while unsent.
+- **Not covered:** a one-time purchase whose first audit never finished (a restart mid-audit, or a
+  degraded result) has no report to send. A subscription gets its welcome from the next scan.
+- **After 7 days** retrying stops. A subscriber still gets the normal scheduled reports.
 
 ## Competitor scans (read-only, board-auth)
 
