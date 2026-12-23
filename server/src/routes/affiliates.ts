@@ -1287,6 +1287,25 @@ export function affiliateRoutes(db: Db): Router {
         }
       }
 
+      // A partner the owner visited in person carries a public "visited and
+      // verified" line. An affiliate may not change who that row is (name,
+      // place, website): an admin makes that edit and confirms the mark again.
+      const identityEdit =
+        body.name !== undefined || body.location !== undefined || body.website !== undefined;
+      if (identityEdit) {
+        const [row] = await db
+          .select({ handVetted: partnerCompanies.handVetted })
+          .from(partnerCompanies)
+          .where(and(eq(partnerCompanies.slug, slug), eq(partnerCompanies.affiliateId, affiliateId)))
+          .limit(1);
+        if (row?.handVetted) {
+          res.status(403).json({
+            error: "This partner is verified. Email info@coherencedaddy.com to change its name, location or website.",
+          });
+          return;
+        }
+      }
+
       const result = await db
         .update(partnerCompanies)
         .set(updateFields)
@@ -1294,6 +1313,9 @@ export function affiliateRoutes(db: Db): Router {
           and(
             eq(partnerCompanies.slug, slug),
             eq(partnerCompanies.affiliateId, affiliateId),
+            // The same rule inside the write, so a mark set between the read
+            // above and this update still blocks the edit.
+            ...(identityEdit ? [eq(partnerCompanies.handVetted, false)] : []),
           ),
         )
         .returning({ id: partnerCompanies.id });

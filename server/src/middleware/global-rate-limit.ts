@@ -28,3 +28,14 @@ export const authRateLimit = rateLimit({
   legacyHeaders: false,
   message: { error: "Too many authentication attempts." },
 });
+
+// Same budget as authRateLimit, for public forms that are not sign-ins
+// (partner and directory enroll, shop sharers). Its own counter, and a message
+// that does not talk about authentication.
+export const publicFormRateLimit = rateLimit({
+  windowMs: 60 * 1000,
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many attempts. Please wait a minute and try again." },
+});

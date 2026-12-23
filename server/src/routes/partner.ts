@@ -8,12 +8,12 @@ import { randomUUID } from "crypto";
 import type { Db } from "@paperclipai/db";
 import { partnerCompanies, partnerClicks, affiliates } from "@paperclipai/db";
 import { logger } from "../middleware/logger.js";
-import { assertBoard } from "./authz.js";
+import { assertBoard, assertInstanceAdmin } from "./authz.js";
 import { runPartnerOnboarding, prefillPartnerFromWebsite } from "../services/partner-onboarding.js";
 import { createCheckoutSession } from "../services/stripe-checkout.js";
 import { stripeConfigured } from "../services/stripe-client.js";
 import { sendTransactional } from "../services/email-templates.js";
-import { authRateLimit } from "../middleware/global-rate-limit.js";
+import { publicFormRateLimit } from "../middleware/global-rate-limit.js";
 import { cleanEmail, cleanLine } from "../services/public-signup-input.js";
 
 const COMPANY_ID =
@@ -65,7 +65,7 @@ export function partnerRoutes(db: Db): Router {
   // Creates a pending_payment partner row and a Stripe Checkout session.
   // On successful payment, the shared partner webhook flips status to 'active'
   // and emails the partner-welcome template with dashboard magic link.
-  router.post("/public/enroll", authRateLimit, async (req, res) => {
+  router.post("/public/enroll", publicFormRateLimit, async (req, res) => {
     try {
       const businessName = cleanLine(req.body?.businessName);
       const email = cleanEmail(req.body?.email);
@@ -415,6 +415,11 @@ export function partnerRoutes(db: Db): Router {
   // ── PUT /:slug — Update partner ─────────────────────────────────
   router.put("/:slug", async (req, res) => {
     assertBoard(req);
+    // The visited mark is a public trust claim: instance admins only. Outside
+    // the try so the 403 is not turned into a 500.
+    if (req.body && typeof req.body === "object" && "handVetted" in req.body) {
+      assertInstanceAdmin(req);
+    }
     try {
       const slug = req.params.slug as string;
       const body = req.body as Record<string, unknown>;
@@ -425,6 +430,10 @@ export function partnerRoutes(db: Db): Router {
       }
       if ("logoUrl" in body && !isSafeHttpUrl(body.logoUrl)) {
         res.status(400).json({ error: "logoUrl must be a valid http(s) URL" });
+        return;
+      }
+      if ("handVetted" in body && typeof body.handVetted !== "boolean") {
+        res.status(400).json({ error: "handVetted must be true or false." });
         return;
       }
       if ("featuredOrder" in body && !isFeaturedOrder(body.featuredOrder)) {
@@ -446,9 +455,19 @@ export function partnerRoutes(db: Db): Router {
         )
         .limit(1);
 
+      // A dashboard user who is not an instance admin and changes who the row
+      // is (name, place, website, slug) drops the visited mark; an instance
+      // admin confirms it again.
+      const isInstanceAdmin =
+        req.actor.source === "local_implicit" || req.actor.isInstanceAdmin === true;
+      const identityEdit = ["name", "slug", "location", "address", "website", "siteUrl"].some(
+        (k) => k in body,
+      );
+      const voidMark = !isInstanceAdmin && identityEdit ? { handVetted: false } : {};
+
       const result = await db
         .update(partnerCompanies)
-        .set({ ...body, updatedAt: new Date() })
+        .set({ ...body, ...voidMark, updatedAt: new Date() })
         .where(
           and(
             eq(partnerCompanies.companyId, COMPANY_ID),
@@ -919,6 +938,7 @@ export function partnerDirectoryRoutes(db: Db): Router {
           contentMentions: partnerCompanies.contentMentions,
           featured: partnerCompanies.featured,
           featuredOrder: partnerCompanies.featuredOrder,
+          handVetted: partnerCompanies.handVetted,
           // For the partners site's sitemap lastModified.
           updatedAt: partnerCompanies.updatedAt,
         })
@@ -949,6 +969,7 @@ export function partnerDirectoryRoutes(db: Db): Router {
           industry: partnerCompanies.industry,
           tagline: partnerCompanies.tagline,
           location: partnerCompanies.location,
+          handVetted: partnerCompanies.handVetted,
         })
         .from(partnerCompanies)
         .where(

@@ -9,7 +9,7 @@ import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { useLocalServer } from "./helpers/supertest-server.js";
 import { realDbAvailable, startRealTestDb } from "./helpers/real-test-db.js";
-import { authRateLimit } from "../middleware/global-rate-limit.js";
+import { publicFormRateLimit } from "../middleware/global-rate-limit.js";
 
 const mocks = vi.hoisted(() => ({
   stripeRequest: vi.fn(),
@@ -70,7 +70,7 @@ describeDb("public directory enroll (real SQL)", () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
-    authRateLimit.resetKey("127.0.0.1");
+    publicFormRateLimit.resetKey("127.0.0.1");
     mocks.stripeRequest.mockImplementation(async (method: string) => {
       if (method === "POST") return { id: `cs_test_${++session}`, url: `https://checkout.stripe.test/${session}` };
       return { id: "sub_x" };

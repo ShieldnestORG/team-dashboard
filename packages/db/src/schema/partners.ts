@@ -96,6 +96,10 @@ export const partnerCompanies = pgTable(
     affiliateNotes: text("affiliate_notes"),
     storeNotes: text("store_notes"),
     isPaying: boolean("is_paying").notNull().default(false),
+    // True only for partners the owner visited in person. Set by an admin,
+    // never by a payment: the storefront prints "personally visited and
+    // verified" only when this is true.
+    handVetted: boolean("hand_vetted").notNull().default(false),
     convertedAt: timestamp("converted_at", { withTimezone: true }),
 
     // ── CRM pipeline (Phase 3) ────────────────────────────────────

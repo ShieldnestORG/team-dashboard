@@ -4,7 +4,7 @@
 import express from "express";
 import request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { authRateLimit } from "../middleware/global-rate-limit.js";
+import { publicFormRateLimit } from "../middleware/global-rate-limit.js";
 import { useLocalServer } from "./helpers/supertest-server.js";
 
 const mocks = vi.hoisted(() => ({ checkout: vi.fn() }));
@@ -82,7 +82,7 @@ describe.each(ROUTES)("public enroll: $name", ({ path, body, rows }) => {
     else process.env.STRIPE_PRICE_PARTNER_PROOF = saved;
   });
   beforeEach(() => {
-    authRateLimit.resetKey("127.0.0.1");
+    publicFormRateLimit.resetKey("127.0.0.1");
     mocks.checkout.mockReset();
   });
 
@@ -105,7 +105,7 @@ describe.each(ROUTES)("public enroll: $name", ({ path, body, rows }) => {
 
 describe("public partner enroll: a tier with no price", () => {
   it("does not name the server's env var to the public", async () => {
-    authRateLimit.resetKey("127.0.0.1");
+    publicFormRateLimit.resetKey("127.0.0.1");
     delete process.env.STRIPE_PRICE_PARTNER_PREMIUM;
     const res = await request(local.via(app(fakeDb([]))))
       .post("/partners/public/enroll")
