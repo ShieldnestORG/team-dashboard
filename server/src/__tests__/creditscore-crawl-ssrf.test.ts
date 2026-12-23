@@ -10,6 +10,7 @@ vi.mock("node:dns/promises", () => ({
   ]),
 }));
 
+import { SsrfError } from "../lib/ssrf-guard.js";
 import { runAudit, scoreCompetitors, type SSEEvent } from "../routes/audit.js";
 
 const METADATA = "http://169.254.169.254/latest/meta-data";
@@ -18,10 +19,11 @@ interface Web {
   redirects?: Record<string, string>;
   links?: string[];
   unreachable?: string[];
+  refusedAtConnect?: string[];
 }
 
 // Fakes the audited sites and Firecrawl; records every URL Firecrawl was given.
-function fakeWeb({ redirects = {}, links = [], unreachable = [] }: Web) {
+function fakeWeb({ redirects = {}, links = [], unreachable = [], refusedAtConnect = [] }: Web) {
   const sent: Record<"map" | "scrape", string[]> = { map: [], scrape: [] };
   vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
     const url = new URL(String(input));
@@ -36,6 +38,10 @@ function fakeWeb({ redirects = {}, links = [], unreachable = [] }: Web) {
     }
     if (url.pathname === "/v1/search") return json({ success: true, data: [] });
     if (unreachable.includes(url.hostname)) throw new TypeError("fetch failed");
+    // What fetch throws when the pinned lookup refuses the address it resolved.
+    if (refusedAtConnect.includes(url.hostname)) {
+      throw new TypeError("fetch failed", { cause: new SsrfError("private address") });
+    }
     const location = redirects[url.href];
     return location
       ? new Response(null, { status: 302, headers: { location } })
@@ -61,6 +67,12 @@ describe("the start URL", () => {
   it("is refused when it redirects to a private address, and the crawler gets nothing", async () => {
     const sent = fakeWeb({ redirects: { "https://hop.test/": METADATA } });
     expect(await audit("https://hop.test/")).toEqual({ completed: false, failed: true });
+    expect(sent).toEqual({ map: [], scrape: [] });
+  });
+
+  it("is refused when its name turns private between the check and the connection", async () => {
+    const sent = fakeWeb({ refusedAtConnect: ["flip.test"] });
+    expect(await audit("https://flip.test/")).toEqual({ completed: false, failed: true });
     expect(sent).toEqual({ map: [], scrape: [] });
   });
 
