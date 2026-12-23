@@ -1287,10 +1287,21 @@ export function affiliateRoutes(db: Db): Router {
         }
       }
 
-      // An affiliate changing who the row is (name, place, website) voids the
-      // owner's "visited in person" mark; an admin has to confirm it again.
+      // A partner the owner visited in person carries a public "visited and
+      // verified" line. An affiliate may not change who that row is (name,
+      // place, website): an admin makes that edit and confirms the mark again.
       if (body.name !== undefined || body.location !== undefined || body.website !== undefined) {
-        (updateFields as Record<string, unknown>).handVetted = false;
+        const [row] = await db
+          .select({ handVetted: partnerCompanies.handVetted })
+          .from(partnerCompanies)
+          .where(and(eq(partnerCompanies.slug, slug), eq(partnerCompanies.affiliateId, affiliateId)))
+          .limit(1);
+        if (row?.handVetted) {
+          res.status(403).json({
+            error: "This partner is verified. Email info@coherencedaddy.com to change its name, location or website.",
+          });
+          return;
+        }
       }
 
       const result = await db

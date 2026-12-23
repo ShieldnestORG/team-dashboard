@@ -455,9 +455,19 @@ export function partnerRoutes(db: Db): Router {
         )
         .limit(1);
 
+      // A dashboard user who is not an instance admin and changes who the row
+      // is (name, place, website, slug) drops the visited mark; an instance
+      // admin confirms it again.
+      const isInstanceAdmin =
+        req.actor.source === "local_implicit" || req.actor.isInstanceAdmin === true;
+      const identityEdit = ["name", "slug", "location", "address", "website", "siteUrl"].some(
+        (k) => k in body,
+      );
+      const voidMark = !isInstanceAdmin && identityEdit ? { handVetted: false } : {};
+
       const result = await db
         .update(partnerCompanies)
-        .set({ ...body, updatedAt: new Date() })
+        .set({ ...body, ...voidMark, updatedAt: new Date() })
         .where(
           and(
             eq(partnerCompanies.companyId, COMPANY_ID),

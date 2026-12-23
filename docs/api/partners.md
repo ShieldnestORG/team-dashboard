@@ -490,7 +490,7 @@ business" only when it is `true`. It is `false` for every new row, including a
 partner who pays and is listed automatically. Only an instance admin can change
 it: `PUT /api/partners/:slug` with `{ "handVetted": true }` (anything but a
 boolean is a 400). Migration `0161_partner_hand_vetted.sql` set it to `true` for
-every partner the public directory listed on 2026-12-22 (status active or trial), on the owner's word that all of them
+the 14 partners the public directory listed on 2026-12-22, named one by one, on the owner's word that all of them
 were visited.
 
 Public forms (partner enroll, directory enroll, shop sharers) share one limiter,

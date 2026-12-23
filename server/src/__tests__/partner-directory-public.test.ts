@@ -114,6 +114,16 @@ describe("the hand-vetted mark", () => {
     expect(calls.some((c) => c.method === "update")).toBe(false);
   });
 
+  it("a non-admin renaming a partner drops the mark; an instance admin keeps it", async () => {
+    for (const [admin, expected] of [[false, false], [true, undefined]] as const) {
+      const { db, calls } = fakeDb([ROW]);
+      const res = await request(local.via(createApp(db, admin))).put("/api/partners/acme").send({ name: "New Name" });
+      expect(res.status).toBe(200);
+      const set = calls.find((c) => c.method === "set")?.args[0] as Record<string, unknown>;
+      expect(set.handVetted).toBe(expected);
+    }
+  });
+
   it("a public sign-up never sets handVetted", async () => {
     const { db, calls } = fakeDb([]);
     await request(local.via(createApp(db)))
