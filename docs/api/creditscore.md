@@ -64,7 +64,15 @@ Public. Storefront (`coherencedaddy-landing`) proxies this from `freetools.coher
 - `400` — `tier` or `url` missing / invalid URL
 - `501` — plan has no Stripe price configured (shouldn't happen in prod)
 
-Redirect URLs resolve from env (`CREDITSCORE_SUCCESS_URL` / `CREDITSCORE_CANCEL_URL`), else `https://creditscore.coherencedaddy.com/creditscore-home/success?session_id={CHECKOUT_SESSION_ID}` and `https://creditscore.coherencedaddy.com/` (every tier; until 2026-12-22 the fallback was a `freetools.coherencedaddy.com` address that ends in a 404). A set env var overrides the default, so a stale one must be changed or removed on the server.
+**Return addresses.** Each is the env var if set (`CREDITSCORE_SUCCESS_URL` / `CREDITSCORE_CANCEL_URL`), else the default below. A set env var overrides the default for **every** tier, so leave both unset to get the per-tier pages. The HTTP route does not accept a caller's `successUrl` / `cancelUrl`.
+
+| Plan `tier` | Success page under `https://creditscore.coherencedaddy.com` |
+|---|---|
+| `starter` | `/creditscore-home/starter-success?session_id={CHECKOUT_SESSION_ID}` |
+| `growth` (monthly and annual) | `/creditscore-home/growth-success?session_id={CHECKOUT_SESSION_ID}` |
+| `report`, `pro`, any other | `/creditscore-home/success?session_id={CHECKOUT_SESSION_ID}` |
+
+Cancel, every tier: `https://creditscore.coherencedaddy.com/?checkout=canceled`. *(Until 2026-12-22 every tier defaulted to `/creditscore-home/success` and cancel to the bare home page.)*
 
 ---
 
@@ -202,14 +210,36 @@ Same semantics as content-drafts counterparts. `delivered` marks the impl as ins
 
 `competitors` in every audit result is `Array<{ domain: string; score: number | null }>`.
 
-- `score` is `null` until that competitor has had a real audit of its own site
-  (`scoreCompetitors` in `server/src/routes/audit.ts`, or the monthly competitor scans below).
+- `score` is the result of a real audit of that competitor's own site, or `null`.
   It is never an estimate. *(Until 2026-12-22 the free audit gave each search result a random
   number from 55 to 84: product audit finding SS-2.)*
 - The list holds real hostnames only: not the audited site, not review or social sites, not
   bare IP addresses, no duplicates, at most 5.
 - A client must show a competitor with `score: null` by name only, and may compare scores
   ("N points higher") only among competitors that have a number.
+
+**Who gets scores** (`scoreCompetitors` in `server/src/routes/audit.ts`):
+
+- **Paid and comped reports:** the first report after checkout or a comp grant, and every
+  `creditscore:scan` rescan. The report is stored first with `null` scores, then competitors are
+  audited, then the stored report is updated and the email is sent.
+- **Free audit** (and `POST /audit/store`): always `null`. It needs no sign-in, and five extra
+  crawls per anonymous request would invite abuse and run up crawler cost.
+- At most 5 competitors, one after another, 90 s each. One that fails, times out or comes back
+  degraded stays `null`; the buyer's report is sent regardless. This can add up to about
+  7.5 minutes before the email (8 minutes is the hard ceiling, after which it goes out unscored).
+  The Stripe webhook has already answered by then.
+- A server restart during scoring keeps the stored report but loses that email. Nothing retries it:
+  a subscription is next mailed at its next rescan, a one-time report not at all.
+- A degraded buyer report is not emailed, so its competitors are not audited.
+- The monthly competitor scans below are separate and audit again on their own.
+
+**What the crawler is given** (every audit, free and paid). Firecrawl follows redirects on its own
+host, so the server walks each redirect chain first and sends Firecrawl only the end of it. A start
+URL that leads to a private address is refused. Mapped pages are scraped only if they are on the
+audited host or its `www` form and pass the same check. A competitor whose site the server cannot
+reach itself is not crawled; a buyer's or free audit still is. This is best effort: Firecrawl makes
+its own request afterwards.
 
 ## Competitor scans (read-only, board-auth)
 

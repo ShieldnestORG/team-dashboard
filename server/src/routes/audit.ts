@@ -7,7 +7,13 @@ import { creditscoreAuditRuns } from "@paperclipai/db";
 
 import { logger } from "../middleware/logger.js";
 import { crawleeFallbackEnabled, crawleeScrape } from "../services/crawlee-fallback.js";
-import { assertPublicHttpUrl, safeFetch, SsrfError } from "../lib/ssrf-guard.js";
+import {
+  assertPublicHttpUrl,
+  resolvePublicRedirects,
+  safeFetch,
+  SsrfError,
+} from "../lib/ssrf-guard.js";
+import { isDegradedAuditResult } from "../lib/audit-degraded.js";
 
 const FIRECRAWL_URL =
   process.env.FIRECRAWL_URL || "https://firecrawl.coherencedaddy.com";
@@ -608,6 +614,35 @@ export function pickCompetitorDomains(
   return out;
 }
 
+// ── What the crawler may be given ────────────────────────────────────────────
+
+// Firecrawl follows redirects on its own host, out of our guard's reach. So the
+// chain is walked here first, every hop checked, and Firecrawl gets the end of
+// it. Null = do not crawl. BEST EFFORT: Firecrawl makes its own request after.
+async function crawlTarget(url: string, mustResolve: boolean): Promise<string | null> {
+  try {
+    return await resolvePublicRedirects(url, {
+      signal: AbortSignal.timeout(10_000),
+      headers: { "User-Agent": "CoherenceDaddy-audit/1.0" },
+    });
+  } catch (err) {
+    // A refusal is an SsrfError, or the cause of a failed fetch when the address
+    // is refused at connect time.
+    if (err instanceof SsrfError || (err as { cause?: unknown }).cause instanceof SsrfError) return null;
+    // Our own request could not complete (bot block, TLS, slow). The address
+    // passed the check and the crawler may still reach it.
+    return mustResolve ? null : url;
+  }
+}
+
+function bareHost(url: string): string | null {
+  try {
+    return new URL(url).hostname.toLowerCase().replace(/^www\./, "");
+  } catch {
+    return null;
+  }
+}
+
 // ── Audit pipeline ────────────────────────────────────────────────────────────
 
 export async function runAudit(
@@ -755,9 +790,22 @@ export async function runAudit(
 
   // Step 3 — Map site structure
   emit({ type: "step", label: "Mapping site structure..." });
+  // A competitor's site is picked by a web search, so it is not crawled unless
+  // its redirects could be checked (skipCompetitors marks a competitor audit).
+  const strict = opts.skipCompetitors === true;
+  const crawlUrl = await crawlTarget(url, strict);
+  if (!crawlUrl) {
+    logger.warn({ url, errorStep: "validation" }, "audit: start URL refused for crawling");
+    emit({
+      type: "error",
+      message: "Couldn't fetch your site. Check that the address is public and reachable, then try again.",
+      step: "validation",
+    });
+    return;
+  }
   let siteUrls: string[];
   try {
-    siteUrls = await fcMap(url);
+    siteUrls = await fcMap(crawlUrl);
   } catch (err) {
     if (err instanceof FirecrawlError) {
       logger.warn(
@@ -780,21 +828,22 @@ export async function runAudit(
   // Step 4 — Scrape key pages
   emit({ type: "step", label: "Scraping key pages..." });
   const priorityPaths = ["/about", "/services", "/pricing"];
-  const pagesToScrape = [url];
-  for (const path of priorityPaths) {
-    const match = siteUrls.find((u) => {
-      try {
-        return new URL(u).pathname.startsWith(path);
-      } catch {
-        return false;
-      }
-    });
-    if (match && pagesToScrape.length < 3) pagesToScrape.push(match);
-  }
-  if (pagesToScrape.length < 3) {
-    for (const u of siteUrls) {
-      if (!pagesToScrape.includes(u) && pagesToScrape.length < 3) pagesToScrape.push(u);
-    }
+  // Only pages of the audited site (or its www form): a map can list other
+  // hosts, and any page can redirect elsewhere.
+  const siteHosts = new Set([bareHost(url), bareHost(crawlUrl)]);
+  const onSite = (u: string) => siteHosts.has(bareHost(u));
+  const sitePages = siteUrls.filter(onSite);
+  const priorityPages = priorityPaths.flatMap(
+    (path) => sitePages.find((u) => new URL(u).pathname.startsWith(path)) ?? [],
+  );
+  // Two pages are wanted beside the start page; a few spares cover refusals.
+  const candidates = [...new Set([...priorityPages, ...sitePages])]
+    .filter((u) => u !== url && u !== crawlUrl)
+    .slice(0, 4);
+  const pagesToScrape = [crawlUrl];
+  for (const target of await Promise.all(candidates.map((u) => crawlTarget(u, strict)))) {
+    if (pagesToScrape.length >= 3) break;
+    if (target && onSite(target) && !pagesToScrape.includes(target)) pagesToScrape.push(target);
   }
 
   // Per-page scrapes can fail individually — that's fine, we record what
@@ -1184,9 +1233,18 @@ export async function runAudit(
 
 // ── Real competitor scores ───────────────────────────────────────────────────
 
-type AuditOnce = (url: string) => Promise<AuditResult | null>;
+// Longest one competitor's audit may hold up a buyer's report.
+export const COMPETITOR_AUDIT_TIMEOUT_MS = 90_000;
 
-async function auditCompetitorOnce(url: string): Promise<AuditResult | null> {
+export type CompetitorAudit = (
+  url: string,
+  isCancelled: () => boolean,
+) => Promise<AuditResult | null>;
+
+async function auditCompetitorOnce(
+  url: string,
+  isCancelled: () => boolean,
+): Promise<AuditResult | null> {
   let result: AuditResult | null = null;
   try {
     // The domain came from a web search, not from us: refuse anything that
@@ -1197,7 +1255,7 @@ async function auditCompetitorOnce(url: string): Promise<AuditResult | null> {
       (ev) => {
         if (ev.type === "complete") result = ev.result;
       },
-      () => false,
+      isCancelled,
       { skipCompetitors: true },
     );
   } catch (err) {
@@ -1207,18 +1265,45 @@ async function auditCompetitorOnce(url: string): Promise<AuditResult | null> {
   return result;
 }
 
+// Null on failure or after timeoutMs. A timed-out audit is told to cancel, so
+// it stops at its next step; the crawler call already in flight still finishes.
+async function auditWithTimeLimit(
+  url: string,
+  auditOnce: CompetitorAudit,
+  timeoutMs: number,
+): Promise<AuditResult | null> {
+  let timedOut = false;
+  let timer: NodeJS.Timeout | undefined;
+  const limit = new Promise<null>((resolve) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      logger.warn({ url, timeoutMs }, "audit: competitor audit timed out");
+      resolve(null);
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([auditOnce(url, () => timedOut), limit]);
+  } catch (err) {
+    logger.warn({ url, errorMessage: (err as Error).message }, "audit: competitor audit failed");
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // Gives each competitor the score of a real audit of its own site, run through
-// the same pipeline as the customer's. A competitor whose audit fails, or whose
-// crawl came back empty, keeps score null: it is listed, never given a number.
-// One at a time on purpose (each audit is several crawler calls).
+// the same pipeline as the customer's. A competitor whose audit fails, times
+// out or comes back degraded keeps score null: it is listed, never given a
+// number. One at a time on purpose (each audit is several crawler calls).
 export async function scoreCompetitors(
   domains: string[],
-  auditOnce: AuditOnce = auditCompetitorOnce,
+  auditOnce: CompetitorAudit = auditCompetitorOnce,
+  timeoutMs: number = COMPETITOR_AUDIT_TIMEOUT_MS,
 ): Promise<Array<{ domain: string; score: number | null }>> {
   const out: Array<{ domain: string; score: number | null }> = [];
   for (const domain of domains.slice(0, MAX_COMPETITORS)) {
-    const result = await auditOnce(`https://${domain}`);
-    const real = result !== null && result.pagesScraped > 0 && Number.isFinite(result.score);
+    const result = await auditWithTimeLimit(`https://${domain}`, auditOnce, timeoutMs);
+    const real = result !== null && !isDegradedAuditResult(result) && Number.isFinite(result.score);
     out.push({ domain, score: real ? result.score : null });
   }
   return out;
