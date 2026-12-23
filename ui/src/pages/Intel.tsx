@@ -97,7 +97,7 @@ export function Intel() {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
         <Tabs value={tab} onValueChange={(v) => navigate(v === "overview" ? "/intel" : `/intel/${v}`)}>
           <PageTabBar
             items={TAB_ITEMS}
@@ -105,7 +105,7 @@ export function Intel() {
             onValueChange={(v) => navigate(v === "overview" ? "/intel" : `/intel/${v}`)}
           />
         </Tabs>
-        <Button asChild variant="outline" className="h-11 sm:h-9">
+        <Button asChild variant="outline" className="h-11 sm:h-9 sm:self-start xl:self-auto">
           <Link to="/intel/discoveries">
             Review suggested entries
             {typeof suggested?.total === "number" && ` (${suggested.total.toLocaleString()} waiting)`}
