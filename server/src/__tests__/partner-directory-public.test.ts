@@ -85,6 +85,39 @@ describe("public partner directory", () => {
   });
 });
 
+// "Personally visited and verified" is printed by the storefront only when
+// handVetted is true. Both public lists carry it; only an admin can set it.
+describe("the hand-vetted mark", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  for (const path of ["/api/partner-directory/featured", "/api/partner-directory?featured=true"]) {
+    it(`GET ${path} returns handVetted for each partner`, async () => {
+      const { db, calls } = fakeDb([]);
+      const res = await request(local.via(createApp(db))).get(path);
+      expect(res.status).toBe(200);
+      const fields = calls.find((c) => c.method === "select")?.args[0] as Record<string, unknown>;
+      expect(fields).toHaveProperty("handVetted");
+    });
+  }
+
+  it("PUT /:slug refuses a handVetted that is not true or false", async () => {
+    const { db, calls } = fakeDb([ROW]);
+    const res = await request(local.via(createApp(db))).put("/api/partners/acme").send({ handVetted: "yes" });
+    expect(res.status).toBe(400);
+    expect(calls.some((c) => c.method === "update")).toBe(false);
+  });
+
+  it("a public sign-up never sets handVetted", async () => {
+    const { db, calls } = fakeDb([]);
+    await request(local.via(createApp(db)))
+      .post("/api/partners/public/enroll")
+      .send({ name: "Acme", email: "a@acme.test", website: "https://acme.test", tier: "proof", handVetted: true });
+    for (const c of calls.filter((c) => c.method === "values" || c.method === "set")) {
+      expect(c.args[0]).not.toHaveProperty("handVetted");
+    }
+  });
+});
+
 describe("a partner's click counts leave out agent clicks", () => {
   beforeEach(() => vi.clearAllMocks());
 

@@ -68,6 +68,7 @@ interface Partner {
 
   // Trusted Companies directory
   featured: boolean;                   // show in homepage banner
+  handVetted: boolean;                 // owner visited in person; admin-only, never set by payment
   featuredOrder: number | null;        // sort order for banner
   tagline: string | null;              // short one-liner for directory cards
 }
@@ -480,6 +481,21 @@ Public directory of active/trial partners. No authentication required.
 ```
 
 ---
+
+### The hand-vetted mark (2026-12-22)
+
+`handVetted` is returned by both public lists (`GET /api/partner-directory` and
+`/featured`). The storefront prints "personally visited and verified this
+business" only when it is `true`. It is `false` for every new row, including a
+partner who pays and is listed automatically. Only a signed-in admin can change
+it: `PUT /api/partners/:slug` with `{ "handVetted": true }` (anything but a
+boolean is a 400). Migration `0161_partner_hand_vetted.sql` set it to `true` for
+every partner that existed on 2026-12-22, on the owner's word that all of them
+were visited.
+
+Public forms (partner enroll, directory enroll, shop sharers) share one limiter,
+`publicFormRateLimit`: 20 a minute per address, answer 429
+`{ "error": "Too many attempts. Please wait a minute and try again." }`.
 
 ### GET /api/partner-directory/featured
 

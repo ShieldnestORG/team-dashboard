@@ -13,7 +13,7 @@ import { runPartnerOnboarding, prefillPartnerFromWebsite } from "../services/par
 import { createCheckoutSession } from "../services/stripe-checkout.js";
 import { stripeConfigured } from "../services/stripe-client.js";
 import { sendTransactional } from "../services/email-templates.js";
-import { authRateLimit } from "../middleware/global-rate-limit.js";
+import { publicFormRateLimit } from "../middleware/global-rate-limit.js";
 import { cleanEmail, cleanLine } from "../services/public-signup-input.js";
 
 const COMPANY_ID =
@@ -65,7 +65,7 @@ export function partnerRoutes(db: Db): Router {
   // Creates a pending_payment partner row and a Stripe Checkout session.
   // On successful payment, the shared partner webhook flips status to 'active'
   // and emails the partner-welcome template with dashboard magic link.
-  router.post("/public/enroll", authRateLimit, async (req, res) => {
+  router.post("/public/enroll", publicFormRateLimit, async (req, res) => {
     try {
       const businessName = cleanLine(req.body?.businessName);
       const email = cleanEmail(req.body?.email);
@@ -425,6 +425,10 @@ export function partnerRoutes(db: Db): Router {
       }
       if ("logoUrl" in body && !isSafeHttpUrl(body.logoUrl)) {
         res.status(400).json({ error: "logoUrl must be a valid http(s) URL" });
+        return;
+      }
+      if ("handVetted" in body && typeof body.handVetted !== "boolean") {
+        res.status(400).json({ error: "handVetted must be true or false." });
         return;
       }
       if ("featuredOrder" in body && !isFeaturedOrder(body.featuredOrder)) {
@@ -919,6 +923,7 @@ export function partnerDirectoryRoutes(db: Db): Router {
           contentMentions: partnerCompanies.contentMentions,
           featured: partnerCompanies.featured,
           featuredOrder: partnerCompanies.featuredOrder,
+          handVetted: partnerCompanies.handVetted,
           // For the partners site's sitemap lastModified.
           updatedAt: partnerCompanies.updatedAt,
         })
@@ -949,6 +954,7 @@ export function partnerDirectoryRoutes(db: Db): Router {
           industry: partnerCompanies.industry,
           tagline: partnerCompanies.tagline,
           location: partnerCompanies.location,
+          handVetted: partnerCompanies.handVetted,
         })
         .from(partnerCompanies)
         .where(
