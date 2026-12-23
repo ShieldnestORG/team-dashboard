@@ -12,7 +12,6 @@ import {
 const mocks = vi.hoisted(() => ({
   runAudit: vi.fn(),
   sendEmail: vi.fn(async () => "brevo-1" as string | null),
-  allowAnyHost: false,
 }));
 
 vi.mock("../services/stripe-client.js", () => ({
@@ -24,16 +23,11 @@ vi.mock("../routes/audit.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../routes/audit.js")>()),
   runAudit: mocks.runAudit,
 }));
-vi.mock("../lib/ssrf-guard.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../lib/ssrf-guard.js")>();
-  return {
-    ...actual,
-    assertPublicHttpUrl: async (url: string) =>
-      mocks.allowAnyHost ? undefined : actual.assertPublicHttpUrl(url),
-    safeFetch: async (url: string, init?: RequestInit) =>
-      mocks.allowAnyHost ? fetch(url, init) : actual.safeFetch(url, init),
-  };
-});
+vi.mock("node:dns/promises", () => ({
+  lookup: vi.fn(async (host: string) => [
+    { address: host === "localhost" ? "127.0.0.1" : "93.184.216.34", family: 4 },
+  ]),
+}));
 vi.mock("../services/creditscore-email-callback.js", () => ({ sendCreditscoreEmail: mocks.sendEmail }));
 vi.mock("../services/customer-account-linker.js", () => ({ linkStripeCustomerToAccount: vi.fn() }));
 vi.mock("../services/alerting.js", () => ({ sendAlert: vi.fn(async () => {}) }));
@@ -88,7 +82,6 @@ const goodRivals = () =>
 
 beforeEach(async () => {
   vi.clearAllMocks();
-  mocks.allowAnyHost = false;
   process.env.STRIPE_WEBHOOK_SECRET_CREDITSCORE = "whsec_test";
   buyerAudit();
   await testDb.db.delete(creditscoreReports);
@@ -249,7 +242,6 @@ describe("paid reports carry real competitor scores", () => {
 
 describe("the free audit stays unscored", () => {
   it("returns competitors with null scores and never crawls them; storing it adds none", async () => {
-    mocks.allowAnyHost = true;
     const crawled: string[] = [];
     vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
       const path = new URL(String(input)).pathname;

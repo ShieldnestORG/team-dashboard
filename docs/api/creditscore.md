@@ -230,6 +230,13 @@ Same semantics as content-drafts counterparts. `delivered` marks the impl as ins
 - A degraded buyer report is not emailed, so its competitors are not audited.
 - The monthly competitor scans below are separate and audit again on their own.
 
+**What the crawler is given** (every audit, free and paid). Firecrawl follows redirects on its own
+host, so the server walks each redirect chain first and sends Firecrawl only the end of it. A start
+URL that leads to a private address is refused. Mapped pages are scraped only if they are on the
+audited host or its `www` form and pass the same check. A competitor whose site the server cannot
+reach itself is not crawled; a buyer's or free audit still is. This is best effort: Firecrawl makes
+its own request afterwards.
+
 ## Competitor scans (read-only, board-auth)
 
 ### `GET /api/creditscore/subscriptions/:id/competitor-scans?cycleTag=2026-04`
