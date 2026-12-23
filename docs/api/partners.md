@@ -487,10 +487,10 @@ Public directory of active/trial partners. No authentication required.
 `handVetted` is returned by both public lists (`GET /api/partner-directory` and
 `/featured`). The storefront prints "personally visited and verified this
 business" only when it is `true`. It is `false` for every new row, including a
-partner who pays and is listed automatically. Only a signed-in admin can change
+partner who pays and is listed automatically. Only an instance admin can change
 it: `PUT /api/partners/:slug` with `{ "handVetted": true }` (anything but a
 boolean is a 400). Migration `0161_partner_hand_vetted.sql` set it to `true` for
-every partner that existed on 2026-12-22, on the owner's word that all of them
+every partner the public directory listed on 2026-12-22 (status active or trial), on the owner's word that all of them
 were visited.
 
 Public forms (partner enroll, directory enroll, shop sharers) share one limiter,

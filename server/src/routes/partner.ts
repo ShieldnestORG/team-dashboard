@@ -8,7 +8,7 @@ import { randomUUID } from "crypto";
 import type { Db } from "@paperclipai/db";
 import { partnerCompanies, partnerClicks, affiliates } from "@paperclipai/db";
 import { logger } from "../middleware/logger.js";
-import { assertBoard } from "./authz.js";
+import { assertBoard, assertInstanceAdmin } from "./authz.js";
 import { runPartnerOnboarding, prefillPartnerFromWebsite } from "../services/partner-onboarding.js";
 import { createCheckoutSession } from "../services/stripe-checkout.js";
 import { stripeConfigured } from "../services/stripe-client.js";
@@ -415,6 +415,11 @@ export function partnerRoutes(db: Db): Router {
   // ── PUT /:slug — Update partner ─────────────────────────────────
   router.put("/:slug", async (req, res) => {
     assertBoard(req);
+    // The visited mark is a public trust claim: instance admins only. Outside
+    // the try so the 403 is not turned into a 500.
+    if (req.body && typeof req.body === "object" && "handVetted" in req.body) {
+      assertInstanceAdmin(req);
+    }
     try {
       const slug = req.params.slug as string;
       const body = req.body as Record<string, unknown>;

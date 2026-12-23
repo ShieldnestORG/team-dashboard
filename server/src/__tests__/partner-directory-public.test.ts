@@ -40,11 +40,11 @@ function fakeDb(rows: unknown[] = []) {
   return { db: chain, calls };
 }
 
-function createApp(db: unknown) {
+function createApp(db: unknown, isInstanceAdmin = false) {
   const app = express();
   app.use(express.json());
   app.use((req, _res, next) => {
-    (req as any).actor = { type: "board", userId: "user-1", companyIds: [], source: "session", isInstanceAdmin: false };
+    (req as any).actor = { type: "board", userId: "user-1", companyIds: [], source: "session", isInstanceAdmin };
     next();
   });
   app.use("/api/partners", partnerRoutes(db as any));
@@ -102,8 +102,15 @@ describe("the hand-vetted mark", () => {
 
   it("PUT /:slug refuses a handVetted that is not true or false", async () => {
     const { db, calls } = fakeDb([ROW]);
-    const res = await request(local.via(createApp(db))).put("/api/partners/acme").send({ handVetted: "yes" });
+    const res = await request(local.via(createApp(db, true))).put("/api/partners/acme").send({ handVetted: "yes" });
     expect(res.status).toBe(400);
+    expect(calls.some((c) => c.method === "update")).toBe(false);
+  });
+
+  it("PUT /:slug with handVetted needs an instance admin", async () => {
+    const { db, calls } = fakeDb([ROW]);
+    const res = await request(local.via(createApp(db))).put("/api/partners/acme").send({ handVetted: true });
+    expect(res.status).toBe(403);
     expect(calls.some((c) => c.method === "update")).toBe(false);
   });
 

@@ -1287,6 +1287,12 @@ export function affiliateRoutes(db: Db): Router {
         }
       }
 
+      // An affiliate changing who the row is (name, place, website) voids the
+      // owner's "visited in person" mark; an admin has to confirm it again.
+      if (body.name !== undefined || body.location !== undefined || body.website !== undefined) {
+        (updateFields as Record<string, unknown>).handVetted = false;
+      }
+
       const result = await db
         .update(partnerCompanies)
         .set(updateFields)
