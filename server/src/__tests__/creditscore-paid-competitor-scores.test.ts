@@ -23,11 +23,12 @@ vi.mock("../services/stripe-client.js", () => ({
   stripeRequest: vi.fn(),
   verifyStripeSignature: () => true,
 }));
-// Only the buyer's own audit is faked; scoreCompetitors is the real one.
-vi.mock("../routes/audit.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../routes/audit.js")>()),
-  runAudit: mocks.runAudit,
-}));
+// The buyer's own audit is faked. scoreCompetitors is the real one, wrapped so a
+// test can make the whole of it fail.
+vi.mock("../routes/audit.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../routes/audit.js")>();
+  return { ...actual, runAudit: mocks.runAudit, scoreCompetitors: vi.fn(actual.scoreCompetitors) };
+});
 vi.mock("node:dns/promises", () => ({
   lookup: vi.fn(async (host: string) => [
     { address: host === "localhost" ? "127.0.0.1" : "93.184.216.34", family: 4 },
@@ -245,6 +246,37 @@ describe("paid reports carry real competitor scores", () => {
       { domain: "localhost", score: null },
     ]);
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("the buyer's report does not wait on the competitors", () => {
+  async function storedReport() {
+    const rows = await testDb.db.select().from(creditscoreReports);
+    expect(rows).toHaveLength(1);
+    return rows[0]!;
+  }
+
+  it("is stored, unscored, before the first competitor is audited", async () => {
+    let atFirstAudit: Awaited<ReturnType<typeof storedReport>> | undefined;
+    const competitorAudit = vi.fn(async (url: string) => {
+      atFirstAudit ??= await storedReport();
+      return audit(url, 50);
+    });
+    await buy("report_onetime", { competitorAudit });
+    await emailed();
+    expect(atFirstAudit).toMatchObject({ status: "complete", score: 61 });
+    expect((atFirstAudit!.resultJson as { competitors: unknown }).competitors).toEqual(unscored());
+  });
+
+  it.each([
+    ["throws", () => Promise.reject(new Error("scoring broke"))],
+    ["hangs", () => new Promise<never>(() => {})],
+  ])("is kept and mailed with nulls when scoring as a whole %s", async (_name, scoring) => {
+    vi.mocked(scoreCompetitors).mockImplementationOnce(scoring);
+    await buy("report_onetime", { competitorScoringTimeoutMs: 50 });
+    expect((await emailed()).data.competitors).toEqual(unscored());
+    expect(await storedReport()).toMatchObject({ status: "complete", score: 61 });
+    expect(await storedCompetitors()).toEqual(unscored());
   });
 });
 

@@ -69,27 +69,48 @@ const SUCCESS_PAGE_BY_TIER: Record<string, string> = {
   growth: "growth-success",
 };
 
+// Ceiling for all of one report's competitor scoring, above the five
+// per-competitor limits (90 s each). Past it the report goes out unscored.
+const COMPETITOR_SCORING_TIMEOUT_MS = 8 * 60_000;
+
 export interface CreditscoreServiceDeps {
   // Overrides for tests; the defaults are scoreCompetitors' own.
   competitorAudit?: CompetitorAudit;
   competitorTimeoutMs?: number;
+  competitorScoringTimeoutMs?: number;
 }
 
 export function creditscoreService(db: Db, deps: CreditscoreServiceDeps = {}) {
-  // Real scores for the competitors named in a buyer's report. Never throws:
-  // the buyer's own report goes out whatever happens to a competitor's.
+  // Adds real competitor scores to a report that is already stored. Never
+  // throws or hangs: the caller always gets a report to mail.
   async function withCompetitorScores(result: AuditResult, reportId: string): Promise<AuditResult> {
     if (!result.competitors?.length) return result;
+    let timer: NodeJS.Timeout | undefined;
     try {
-      const competitors = await scoreCompetitors(
-        result.competitors.map((c) => c.domain),
-        deps.competitorAudit,
-        deps.competitorTimeoutMs,
-      );
-      return { ...result, competitors };
+      const competitors = await Promise.race([
+        scoreCompetitors(
+          result.competitors.map((c) => c.domain),
+          deps.competitorAudit,
+          deps.competitorTimeoutMs,
+        ),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(
+            () => reject(new Error("competitor scoring timed out")),
+            deps.competitorScoringTimeoutMs ?? COMPETITOR_SCORING_TIMEOUT_MS,
+          );
+        }),
+      ]);
+      const scored = { ...result, competitors };
+      await db
+        .update(creditscoreReports)
+        .set({ resultJson: scored as unknown as Record<string, unknown>, updatedAt: new Date() })
+        .where(eq(creditscoreReports.id, reportId));
+      return scored;
     } catch (err) {
       logger.warn({ err, reportId }, "creditscore: competitor scoring failed; sending without scores");
       return result;
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -730,10 +751,8 @@ export function creditscoreService(db: Db, deps: CreditscoreServiceDeps = {}) {
       throw new Error("Audit returned no result");
     }
 
-    const audited = result as AuditResult;
-    const degraded = isDegradedAuditResult(audited);
-    // A degraded report is never mailed, so no crawls are spent on its rivals.
-    const typedResult = degraded ? audited : await withCompetitorScores(audited, reportId);
+    const typedResult = result as AuditResult;
+    const degraded = isDegradedAuditResult(typedResult);
 
     if (degraded) {
       logger.warn(
@@ -758,7 +777,13 @@ export function creditscoreService(db: Db, deps: CreditscoreServiceDeps = {}) {
       })
       .where(eq(creditscoreReports.id, reportId));
 
-    return { reportId, result: typedResult };
+    // Scored only after the report is safely stored: it survives a restart during
+    // the minutes this takes. A degraded report is never mailed, so no crawls
+    // are spent on its competitors.
+    return {
+      reportId,
+      result: degraded ? typedResult : await withCompetitorScores(typedResult, reportId),
+    };
   }
 
   async function storeAuditResult(args: {

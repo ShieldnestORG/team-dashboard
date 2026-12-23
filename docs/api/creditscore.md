@@ -221,12 +221,16 @@ Same semantics as content-drafts counterparts. `delivered` marks the impl as ins
 **Who gets scores** (`scoreCompetitors` in `server/src/routes/audit.ts`):
 
 - **Paid and comped reports:** the first report after checkout or a comp grant, and every
-  `creditscore:scan` rescan. Scores are filled before the report is stored and emailed.
+  `creditscore:scan` rescan. The report is stored first with `null` scores, then competitors are
+  audited, then the stored report is updated and the email is sent.
 - **Free audit** (and `POST /audit/store`): always `null`. It needs no sign-in, and five extra
   crawls per anonymous request would invite abuse and run up crawler cost.
 - At most 5 competitors, one after another, 90 s each. One that fails, times out or comes back
   degraded stays `null`; the buyer's report is sent regardless. This can add up to about
-  7.5 minutes before the email. The Stripe webhook has already answered by then.
+  7.5 minutes before the email (8 minutes is the hard ceiling, after which it goes out unscored).
+  The Stripe webhook has already answered by then.
+- A server restart during scoring keeps the stored report but loses that email. Nothing retries it:
+  a subscription is next mailed at its next rescan, a one-time report not at all.
 - A degraded buyer report is not emailed, so its competitors are not audited.
 - The monthly competitor scans below are separate and audit again on their own.
 
