@@ -7,7 +7,13 @@ import {
 } from "@paperclipai/db";
 import { stripeRequest, verifyStripeSignature } from "./stripe-client.js";
 import { logger } from "../middleware/logger.js";
-import { runAudit, type AuditResult } from "../routes/audit.js";
+import {
+  runAudit,
+  scoreCompetitors,
+  type AuditResult,
+  type CompetitorAudit,
+} from "../routes/audit.js";
+import { isDegradedAuditResult } from "../lib/audit-degraded.js";
 import { sendCreditscoreEmail } from "./creditscore-email-callback.js";
 import { linkStripeCustomerToAccount } from "./customer-account-linker.js";
 import { safeErrorCode, sendProductAlert } from "./product-alerts.js";
@@ -48,32 +54,7 @@ function domainFromUrl(input: string): string | null {
   }
 }
 
-// A result is "degraded" if the crawler returned no pages OR every scrape
-// came back with effectively empty markdown (the symptom of Firecrawl
-// answering 200 with an empty body — the original P0 cause from
-// 2026-04-30).
-//
-// We deliberately do NOT treat "all three data subscores zero" as
-// degraded: that triggers on genuinely thin / parked / single-page sites
-// where the crawler worked fine but the page has no JSON-LD, no headings,
-// and no sitemap lastmod (example.com is the canonical case). Treating
-// those as "crawler down" hides a real, low-but-honest result behind a
-// misleading error message.
-//
-// The markdown-length check is the actual signal for "crawler succeeded
-// but returned nothing useful." 100 chars combined across all scrapes is
-// well below any real page (example.com itself produces ~400) but well
-// above an empty/whitespace-only response.
-const MIN_TOTAL_MARKDOWN_CHARS = 100;
-
-export function isDegradedAuditResult(result: AuditResult): boolean {
-  if ((result.pagesScraped ?? 0) === 0) return true;
-  const totalMarkdownChars = (result.rawData ?? []).reduce(
-    (sum, page) => sum + (page.markdown?.length ?? 0),
-    0,
-  );
-  return totalMarkdownChars < MIN_TOTAL_MARKDOWN_CHARS;
-}
+export { isDegradedAuditResult };
 
 type RawScrape = AuditResult["rawData"][number];
 function rawDataForDb(result: AuditResult): RawScrape[] | null {
@@ -88,7 +69,30 @@ const SUCCESS_PAGE_BY_TIER: Record<string, string> = {
   growth: "growth-success",
 };
 
-export function creditscoreService(db: Db) {
+export interface CreditscoreServiceDeps {
+  // Overrides for tests; the defaults are scoreCompetitors' own.
+  competitorAudit?: CompetitorAudit;
+  competitorTimeoutMs?: number;
+}
+
+export function creditscoreService(db: Db, deps: CreditscoreServiceDeps = {}) {
+  // Real scores for the competitors named in a buyer's report. Never throws:
+  // the buyer's own report goes out whatever happens to a competitor's.
+  async function withCompetitorScores(result: AuditResult, reportId: string): Promise<AuditResult> {
+    if (!result.competitors?.length) return result;
+    try {
+      const competitors = await scoreCompetitors(
+        result.competitors.map((c) => c.domain),
+        deps.competitorAudit,
+        deps.competitorTimeoutMs,
+      );
+      return { ...result, competitors };
+    } catch (err) {
+      logger.warn({ err, reportId }, "creditscore: competitor scoring failed; sending without scores");
+      return result;
+    }
+  }
+
   async function listPlans() {
     return db
       .select()
@@ -658,6 +662,8 @@ export function creditscoreService(db: Db) {
     return { received: true, handled: true, type: event.type };
   }
 
+  // Only paid and comped reports come through here (the free audit is stored by
+  // storeAuditResult), so this is where competitors get their scores.
   async function generateReport(
     urlOrDomain: string,
     opts: { email?: string; subscriptionId?: string; persistComplete?: boolean } = {},
@@ -724,8 +730,10 @@ export function creditscoreService(db: Db) {
       throw new Error("Audit returned no result");
     }
 
-    const typedResult = result as AuditResult;
-    const degraded = isDegradedAuditResult(typedResult);
+    const audited = result as AuditResult;
+    const degraded = isDegradedAuditResult(audited);
+    // A degraded report is never mailed, so no crawls are spent on its rivals.
+    const typedResult = degraded ? audited : await withCompetitorScores(audited, reportId);
 
     if (degraded) {
       logger.warn(

@@ -210,14 +210,25 @@ Same semantics as content-drafts counterparts. `delivered` marks the impl as ins
 
 `competitors` in every audit result is `Array<{ domain: string; score: number | null }>`.
 
-- `score` is `null` until that competitor has had a real audit of its own site
-  (`scoreCompetitors` in `server/src/routes/audit.ts`, or the monthly competitor scans below).
+- `score` is the result of a real audit of that competitor's own site, or `null`.
   It is never an estimate. *(Until 2026-12-22 the free audit gave each search result a random
   number from 55 to 84: product audit finding SS-2.)*
 - The list holds real hostnames only: not the audited site, not review or social sites, not
   bare IP addresses, no duplicates, at most 5.
 - A client must show a competitor with `score: null` by name only, and may compare scores
   ("N points higher") only among competitors that have a number.
+
+**Who gets scores** (`scoreCompetitors` in `server/src/routes/audit.ts`):
+
+- **Paid and comped reports:** the first report after checkout or a comp grant, and every
+  `creditscore:scan` rescan. Scores are filled before the report is stored and emailed.
+- **Free audit** (and `POST /audit/store`): always `null`. It needs no sign-in, and five extra
+  crawls per anonymous request would invite abuse and run up crawler cost.
+- At most 5 competitors, one after another, 90 s each. One that fails, times out or comes back
+  degraded stays `null`; the buyer's report is sent regardless. This can add up to about
+  7.5 minutes before the email. The Stripe webhook has already answered by then.
+- A degraded buyer report is not emailed, so its competitors are not audited.
+- The monthly competitor scans below are separate and audit again on their own.
 
 ## Competitor scans (read-only, board-auth)
 

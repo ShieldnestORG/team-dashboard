@@ -14,7 +14,11 @@ import { and, desc, eq, inArray, or } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { creditscoreReports, creditscoreSubscriptions } from "@paperclipai/db";
 import { registerCronJob } from "./cron-registry.js";
-import { creditscoreService, isDegradedAuditResult } from "./creditscore.js";
+import {
+  creditscoreService,
+  isDegradedAuditResult,
+  type CreditscoreServiceDeps,
+} from "./creditscore.js";
 import { sendCreditscoreEmail } from "./creditscore-email-callback.js";
 import { logger } from "../middleware/logger.js";
 
@@ -28,8 +32,8 @@ const CADENCE_MS: Record<string, number> = {
 // Score-drop threshold that triggers an alert email.
 const SCORE_DROP_ALERT_THRESHOLD = 10;
 
-async function runScheduledScans(db: Db): Promise<void> {
-  const svc = creditscoreService(db);
+async function runScheduledScans(db: Db, deps?: CreditscoreServiceDeps): Promise<void> {
+  const svc = creditscoreService(db, deps);
   const now = Date.now();
 
   const dueSubs = await db

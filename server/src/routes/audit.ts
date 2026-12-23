@@ -8,6 +8,7 @@ import { creditscoreAuditRuns } from "@paperclipai/db";
 import { logger } from "../middleware/logger.js";
 import { crawleeFallbackEnabled, crawleeScrape } from "../services/crawlee-fallback.js";
 import { assertPublicHttpUrl, safeFetch, SsrfError } from "../lib/ssrf-guard.js";
+import { isDegradedAuditResult } from "../lib/audit-degraded.js";
 
 const FIRECRAWL_URL =
   process.env.FIRECRAWL_URL || "https://firecrawl.coherencedaddy.com";
@@ -1184,9 +1185,18 @@ export async function runAudit(
 
 // ── Real competitor scores ───────────────────────────────────────────────────
 
-type AuditOnce = (url: string) => Promise<AuditResult | null>;
+// Longest one competitor's audit may hold up a buyer's report.
+export const COMPETITOR_AUDIT_TIMEOUT_MS = 90_000;
 
-async function auditCompetitorOnce(url: string): Promise<AuditResult | null> {
+export type CompetitorAudit = (
+  url: string,
+  isCancelled: () => boolean,
+) => Promise<AuditResult | null>;
+
+async function auditCompetitorOnce(
+  url: string,
+  isCancelled: () => boolean,
+): Promise<AuditResult | null> {
   let result: AuditResult | null = null;
   try {
     // The domain came from a web search, not from us: refuse anything that
@@ -1197,7 +1207,7 @@ async function auditCompetitorOnce(url: string): Promise<AuditResult | null> {
       (ev) => {
         if (ev.type === "complete") result = ev.result;
       },
-      () => false,
+      isCancelled,
       { skipCompetitors: true },
     );
   } catch (err) {
@@ -1207,18 +1217,45 @@ async function auditCompetitorOnce(url: string): Promise<AuditResult | null> {
   return result;
 }
 
+// Null on failure or after timeoutMs. A timed-out audit is told to cancel, so
+// it stops at its next step; the crawler call already in flight still finishes.
+async function auditWithTimeLimit(
+  url: string,
+  auditOnce: CompetitorAudit,
+  timeoutMs: number,
+): Promise<AuditResult | null> {
+  let timedOut = false;
+  let timer: NodeJS.Timeout | undefined;
+  const limit = new Promise<null>((resolve) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      logger.warn({ url, timeoutMs }, "audit: competitor audit timed out");
+      resolve(null);
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([auditOnce(url, () => timedOut), limit]);
+  } catch (err) {
+    logger.warn({ url, errorMessage: (err as Error).message }, "audit: competitor audit failed");
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // Gives each competitor the score of a real audit of its own site, run through
-// the same pipeline as the customer's. A competitor whose audit fails, or whose
-// crawl came back empty, keeps score null: it is listed, never given a number.
-// One at a time on purpose (each audit is several crawler calls).
+// the same pipeline as the customer's. A competitor whose audit fails, times
+// out or comes back degraded keeps score null: it is listed, never given a
+// number. One at a time on purpose (each audit is several crawler calls).
 export async function scoreCompetitors(
   domains: string[],
-  auditOnce: AuditOnce = auditCompetitorOnce,
+  auditOnce: CompetitorAudit = auditCompetitorOnce,
+  timeoutMs: number = COMPETITOR_AUDIT_TIMEOUT_MS,
 ): Promise<Array<{ domain: string; score: number | null }>> {
   const out: Array<{ domain: string; score: number | null }> = [];
   for (const domain of domains.slice(0, MAX_COMPETITORS)) {
-    const result = await auditOnce(`https://${domain}`);
-    const real = result !== null && result.pagesScraped > 0 && Number.isFinite(result.score);
+    const result = await auditWithTimeLimit(`https://${domain}`, auditOnce, timeoutMs);
+    const real = result !== null && !isDegradedAuditResult(result) && Number.isFinite(result.score);
     out.push({ domain, score: real ? result.score : null });
   }
   return out;

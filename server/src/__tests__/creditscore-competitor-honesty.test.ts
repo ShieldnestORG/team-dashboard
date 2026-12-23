@@ -13,7 +13,8 @@ const auditSource = readFileSync(
 );
 
 function result(score: number, pagesScraped: number): AuditResult {
-  return { score, pagesScraped } as unknown as AuditResult;
+  const rawData = Array.from({ length: pagesScraped }, () => ({ markdown: "x".repeat(400) }));
+  return { score, pagesScraped, rawData } as unknown as AuditResult;
 }
 
 describe("competitor scores are never invented", () => {
