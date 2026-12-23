@@ -70,6 +70,7 @@ const OwnedSites = lazy(() => import("./pages/OwnedSites").then((m) => ({ defaul
 const Structure = lazy(() => import("./pages/Structure").then((m) => ({ default: m.Structure })));
 const TopicTakeoverFlow = lazy(() => import("./pages/TopicTakeoverFlow").then((m) => ({ default: m.TopicTakeoverFlow })));
 const Intel = lazy(() => import("./pages/Intel").then((m) => ({ default: m.Intel })));
+const IntelDiscoveries = lazy(() => import("./pages/IntelDiscoveries").then((m) => ({ default: m.IntelDiscoveries })));
 const KnowledgeGraph = lazy(() => import("./pages/KnowledgeGraph").then((m) => ({ default: m.KnowledgeGraph })));
 const CityCollector = lazy(() => import("./pages/CityCollector").then((m) => ({ default: m.CityCollector })));
 const RepoUpdates = lazy(() => import("./pages/RepoUpdates").then((m) => ({ default: m.RepoUpdates })));
@@ -315,6 +316,7 @@ function boardRoutes() {
       <Route path="youtube/videos" element={<Navigate to="/socials/youtube/files" replace />} />
       <Route path="video-edit" element={<VideoEdit />} />
       <Route path="intel" element={<Intel />} />
+      <Route path="intel/discoveries" element={<IntelDiscoveries />} />
       <Route path="intel/:tab" element={<Intel />} />
       <Route path="intel-billing" element={<IntelBilling />} />
       <Route path="watchtower" element={<WatchtowerAdmin />} />

@@ -146,6 +146,9 @@ export const queryKeys = {
     companies: (directory?: string) => ["intel", "companies", directory] as const,
     stats: ["intel", "stats"] as const,
     company: (slug: string) => ["intel", "company", slug] as const,
+    discoveries: ["intel", "discoveries"] as const,
+    discoveryList: (filters: Record<string, unknown>) => ["intel", "discoveries", filters] as const,
+    discoveryCount: ["intel", "discoveries", "count"] as const,
   },
   autoReply: {
     configs: ["auto-reply", "configs"] as const,
