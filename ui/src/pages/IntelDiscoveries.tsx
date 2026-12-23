@@ -47,6 +47,51 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "Request failed";
 }
 
+/**
+ * Everything approval publishes besides the name and description, so the
+ * reviewer sees it before saying yes. The GitHub owner is flagged when the
+ * website is not that owner's GitHub page.
+ */
+function Identity({ entry }: { entry: IntelDiscovery }) {
+  const owner = entry.githubOrg;
+  const ownerMismatch =
+    !!owner &&
+    !(entry.website ?? "").toLowerCase().startsWith(`https://github.com/${owner.toLowerCase()}/`) &&
+    (entry.website ?? "").toLowerCase() !== `https://github.com/${owner.toLowerCase()}`;
+  return (
+    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 text-xs text-muted-foreground">
+      <dt>Short name</dt>
+      <dd className="break-all">{entry.slug}</dd>
+      <dt>Category</dt>
+      <dd className="break-all">{entry.category || "none"}</dd>
+      {owner && (
+        <>
+          <dt>GitHub owner</dt>
+          <dd className="break-all">
+            <a
+              href={`https://github.com/${encodeURIComponent(owner)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline underline-offset-4"
+            >
+              github.com/{owner}
+            </a>
+            {ownerMismatch && (
+              <span className="text-destructive"> · not the same as the website: check before approving</span>
+            )}
+          </dd>
+        </>
+      )}
+      {entry.coingeckoId && (
+        <>
+          <dt>CoinGecko id</dt>
+          <dd className="break-all">{entry.coingeckoId}</dd>
+        </>
+      )}
+    </dl>
+  );
+}
+
 /** The address comes from a stranger: link it only when it is plain http(s). */
 function Website({ url }: { url: string }) {
   if (/^https?:\/\//i.test(url)) {
@@ -339,6 +384,7 @@ export function IntelDiscoveries() {
                       </p>
                     )}
                     {entry.website && <Website url={entry.website} />}
+                    <Identity entry={entry} />
                     <p className="break-words text-xs text-muted-foreground">
                       Sources: {entry.sources.join(", ") || "none"} · Score {entry.score} · seen{" "}
                       {entry.timesSeen} {entry.timesSeen === 1 ? "time" : "times"}, last{" "}
@@ -375,6 +421,10 @@ export function IntelDiscoveries() {
                         <AlertDialogDescription className="break-all">
                           {entry.name} will appear on the public directory.
                         </AlertDialogDescription>
+                        <div className="space-y-1 text-left">
+                          {entry.website && <Website url={entry.website} />}
+                          <Identity entry={entry} />
+                        </div>
                       </AlertDialogHeader>
                       <AlertDialogFooter>
                         <AlertDialogCancel>Cancel</AlertDialogCancel>

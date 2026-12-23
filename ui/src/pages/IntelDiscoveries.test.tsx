@@ -132,13 +132,32 @@ describe("IntelDiscoveries", () => {
   it("links only an http(s) website", async () => {
     await render();
 
-    const links = [...container.querySelectorAll("a")];
+    const links = [...container.querySelectorAll("a")].filter(
+      (l) => !l.getAttribute("href")!.startsWith("https://github.com/"),
+    );
     expect(links).toHaveLength(1);
     expect(links[0]!.getAttribute("href")).toBe("https://example.test/docs/");
     expect(links[0]!.textContent).toBe("example.test/docs");
     expect(links[0]!.getAttribute("target")).toBe("_blank");
     expect(links[0]!.getAttribute("rel")).toBe("noopener noreferrer");
     expect(container.textContent).toContain("javascript:alert(1)");
+  });
+
+  it("shows what approval publishes, in the row and in the dialog, and flags a GitHub owner that is not the website", async () => {
+    await render();
+
+    for (const text of ["Short name", "Category", "github.com/example", "not the same as the website"]) {
+      expect(container.textContent, text).toContain(text);
+    }
+    const owner = [...container.querySelectorAll("a")].find((l) => l.textContent === "github.com/example")!;
+    expect(owner.getAttribute("href")).toBe("https://github.com/example");
+    expect(owner.getAttribute("rel")).toBe("noopener noreferrer");
+
+    await click(button("Approve"));
+    const dialog = document.body.querySelector('[role="alertdialog"]')!;
+    for (const text of ["Short name", "Category", "github.com/example"]) {
+      expect(dialog.textContent, text).toContain(text);
+    }
   });
 
   it("approves only after the confirmation", async () => {
