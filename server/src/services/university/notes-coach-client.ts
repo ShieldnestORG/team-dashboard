@@ -3,8 +3,8 @@
 // Standalone module — intentionally does NOT import or reuse the Watchtower
 // grokAdapter. That adapter is scoped to the Watchtower brand-monitor budget
 // and reads WATCHTOWER_GROK_API_KEY (a different budget/key). This coach uses
-// its own dedicated key (UNIVERSITY_COACH_XAI_KEY), mirroring the dedicated-key
-// isolation used for notes enrichment, so the two spend surfaces never mix.
+// its own dedicated key (UNIVERSITY_COACH_XAI_KEY), so the two spend surfaces
+// never mix.
 //
 // OpenAI-compatible chat/completions surface. Never throws — safe to call
 // directly from an Express handler.

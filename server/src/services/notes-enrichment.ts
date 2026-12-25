@@ -1,4 +1,8 @@
 /**
+ * NOT IN USE since 2026-12-24: nothing calls this file, and it can be deleted.
+ * Member notes no longer go to an outside service; their titles are made by
+ * noteTitle in customer-portal.ts.
+ *
  * University Smart Notes — fire-and-forget AI enrichment.
  *
  * After a member saves a note, we (best-effort) derive a short title + a few

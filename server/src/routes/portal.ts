@@ -3,6 +3,7 @@ import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 import type { Db } from "@paperclipai/db";
 import {
   customerPortalService,
+  noteTitle,
   portalBaseUrl,
   PORTAL_SESSION_COOKIE,
   CommunityError,
@@ -52,7 +53,6 @@ import {
   type VoiceAddonTier,
 } from "../services/university-stripe-handler.js";
 import { sendCreditscoreEmail } from "../services/creditscore-email-callback.js";
-import { enrichNote } from "../services/notes-enrichment.js";
 import { embedNote } from "../services/notes-embedding.js";
 import {
   askNotesCoach,
@@ -1647,6 +1647,8 @@ export function portalRoutes(db: Db): Router {
   //
   // GET    /university/notes?lessonSlug=<slug>  (lessonSlug optional → all the
   //          member's notes) → { notes: [{ lessonSlug, noteKey, body, updatedAt }] }
+  //          A lesson note without a title gets one from its first words
+  //          (noteTitle in services/customer-portal.ts).
   // POST   /university/notes { lessonSlug, noteKey, body } → upsert; returns the
   //          saved note. 400 on missing lessonSlug/noteKey.
   // DELETE /university/notes { lessonSlug, noteKey } → remove.
@@ -1671,7 +1673,7 @@ export function portalRoutes(db: Db): Router {
           lessonSlug: n.lessonSlug,
           noteKey: n.noteKey,
           body: n.body,
-          title: n.title,
+          title: noteTitle(n),
           tags: n.tags,
           updatedAt: n.updatedAt.toISOString(),
         })),
@@ -1733,25 +1735,15 @@ export function portalRoutes(db: Db): Router {
           lessonSlug: saved.lessonSlug,
           noteKey: saved.noteKey,
           body: saved.body,
-          title: saved.title,
+          title: noteTitle(saved),
           tags: saved.tags,
           updatedAt: saved.updatedAt.toISOString(),
         },
       });
-      // Fire-and-forget AI enrichment (title + tags). NOT awaited — the response
-      // is already sent; enrichNote pins to Ollama, self-limits, and swallows
-      // all errors, so it can never delay or fail this request.
-      void enrichNote({
-        accountId,
-        lessonSlug: saved.lessonSlug,
-        noteKey: saved.noteKey,
-        body: saved.body,
-        existingTitle: saved.title,
-        apply: svc.setNoteEnrichment,
-      });
-      // Fire-and-forget embedding for semantic "related notes" — also NOT
-      // awaited. embedNote self-limits (skips short bodies), swallows all
-      // errors, and re-embeds on every save so an edited note stays current.
+      // Fire-and-forget embedding for semantic "related notes", on our own index
+      // server. NOT awaited — the response is already sent. embedNote
+      // self-limits (skips short bodies), swallows all errors, and re-embeds on
+      // every save so an edited note stays current.
       void embedNote({
         accountId,
         lessonSlug: saved.lessonSlug,
@@ -1841,7 +1833,7 @@ export function portalRoutes(db: Db): Router {
           related: related.map((n) => ({
             lessonSlug: n.lessonSlug,
             noteKey: n.noteKey,
-            title: n.title,
+            title: noteTitle(n),
             // A short preview only — keep the payload lean (the list UI already
             // holds the member's own full note bodies).
             preview: n.body.slice(0, 200),
