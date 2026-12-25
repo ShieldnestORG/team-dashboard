@@ -55,7 +55,7 @@ import {
 } from "../secrets/local-encrypted-provider.js";
 import { sendCreditscoreEmail } from "./creditscore-email-callback.js";
 import { voiceBudgetService } from "./voice-budget.js";
-import { universityHasAccessStatus } from "./university-access.js";
+import { universityHasAccess } from "./university-access.js";
 import leoProfanity from "leo-profanity";
 import { logger } from "../middleware/logger.js";
 import { getEmbedding } from "./intel-embeddings.js";
@@ -600,6 +600,9 @@ export interface CustomerEntitlements {
       periodStart: string;
     };
   } | null;
+  // Set when the membership is closed because the renewal payment has been
+  // missing for too long (`university` is null then). A working card reopens it.
+  universityPaymentHold: { since: string } | null;
 }
 
 export interface AccountWithEntitlements {
@@ -889,7 +892,7 @@ export function customerPortalService(db: Db) {
     // access flag — we detect membership here for the portal but the member
     // stays a real row. Matched on email first (the durable join key set at
     // checkout) then by account_id once the customer-account-linker has fired.
-    // Surface only the newest active/past_due membership.
+    // Surface only the newest membership with access.
     let university: CustomerEntitlements["university"] = null;
     const uniRows = await db
       .select({
@@ -907,7 +910,7 @@ export function customerPortalService(db: Db) {
             sql`LOWER(${universityMembers.email}) = ${email}`,
             eq(universityMembers.accountId, account.id),
           ),
-          universityHasAccessStatus(),
+          universityHasAccess(),
         ),
       )
       .orderBy(desc(universityMembers.createdAt))
@@ -937,7 +940,15 @@ export function customerPortalService(db: Db) {
         createdAt: account.createdAt,
         lastLoginAt: account.lastLoginAt,
       },
-      entitlements: { creditscore, bundles, watchtower, university },
+      entitlements: {
+        creditscore,
+        bundles,
+        watchtower,
+        university,
+        universityPaymentHold: university
+          ? null
+          : await getUniversityPaymentHold(accountId),
+      },
     };
   }
 
@@ -1088,7 +1099,7 @@ export function customerPortalService(db: Db) {
 
   /**
    * Does this account have University ACCESS today? This is the member API gate:
-   * an 'active' or 'past_due' membership, the same rule as the entitlement in
+   * the same rule (university-access.ts) as the entitlement in
    * getAccountWithEntitlements. Matched on account_id OR email (the same
    * durable join keys).
    *
@@ -1108,11 +1119,38 @@ export function customerPortalService(db: Db) {
             sql`LOWER(${universityMembers.email}) = ${email}`,
             eq(universityMembers.accountId, account.id),
           ),
-          universityHasAccessStatus(),
+          universityHasAccess(),
         ),
       )
       .limit(1);
     return rows.length > 0;
+  }
+
+  /**
+   * For an account WITHOUT access: since when is its renewal payment missing?
+   * Null when that is not why it has no access.
+   */
+  async function getUniversityPaymentHold(
+    accountId: string,
+  ): Promise<{ since: string } | null> {
+    const account = await getAccount(accountId);
+    if (!account) return null;
+    const email = normalizeEmail(account.email);
+    const [row] = await db
+      .select({ since: universityMembers.pastDueSince })
+      .from(universityMembers)
+      .where(
+        and(
+          or(
+            sql`LOWER(${universityMembers.email}) = ${email}`,
+            eq(universityMembers.accountId, account.id),
+          ),
+          eq(universityMembers.status, "past_due"),
+        ),
+      )
+      .orderBy(desc(universityMembers.createdAt))
+      .limit(1);
+    return row?.since ? { since: row.since.toISOString() } : null;
   }
 
   /**
@@ -3997,6 +4035,7 @@ export function customerPortalService(db: Db) {
     revokeCredentialById,
     revokeCredentialByKind,
     isUniversityAccount,
+    getUniversityPaymentHold,
     hasUniversityBillingRecord,
     getUniversityStripeCustomerId,
     getUniversityStripeSubscriptionId,

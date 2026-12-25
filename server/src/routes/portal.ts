@@ -805,15 +805,21 @@ export function portalRoutes(db: Db): Router {
 
   // Shared gate: resolve the session, then require University membership.
   // Returns the accountId on success, or null after writing the response.
+  // `evenIfUnpaid` also lets in a member whose access is closed for a missing
+  // payment: they must always be able to end the membership.
   async function requireUniversityMember(
     req: Request,
     res: Response,
+    { evenIfUnpaid = false } = {},
   ): Promise<string | null> {
     const accountId = requireSession(req, res);
     if (!accountId) return null;
     let isMember: boolean;
     try {
-      isMember = await svc.isUniversityAccount(accountId);
+      isMember =
+        (await svc.isUniversityAccount(accountId))
+        || (evenIfUnpaid
+          && (await svc.getUniversityPaymentHold(accountId)) !== null);
     } catch (err) {
       logger.error(
         { err, accountId },
@@ -3518,9 +3524,10 @@ export function portalRoutes(db: Db): Router {
   async function resolveUniversitySubscription(
     req: Request,
     res: Response,
+    gate?: { evenIfUnpaid: boolean },
   ): Promise<{ accountId: string; subId: string } | null> {
     if (!requireNonImpersonating(req, res)) return null;
-    const accountId = await requireUniversityMember(req, res);
+    const accountId = await requireUniversityMember(req, res, gate);
     if (!accountId) return null;
     if (!stripeConfigured()) {
       res.status(503).json({ error: "Stripe not configured" });
@@ -3550,8 +3557,12 @@ export function portalRoutes(db: Db): Router {
   // POST /university/cancel { reason? }
   //   → Stripe cancel_at_period_end=true (member keeps access through the paid
   //     period), persist the optional churn reason, return the access-until ISO.
+  //     When the last payment failed there is no paid period: it ends at once
+  //     (status "canceled"), and with it Stripe's retries on the card.
   router.post("/university/cancel", async (req: Request, res: Response) => {
-    const resolved = await resolveUniversitySubscription(req, res);
+    const resolved = await resolveUniversitySubscription(req, res, {
+      evenIfUnpaid: true,
+    });
     if (!resolved) return;
     const { accountId, subId } = resolved;
 
@@ -3560,16 +3571,27 @@ export function portalRoutes(db: Db): Router {
       typeof body.reason === "string" ? body.reason.trim().slice(0, 2_000) : "";
 
     try {
-      const sub = await stripeRequest<StripeSubscriptionPeriodLike>(
+      const sub = await stripeRequest<
+        StripeSubscriptionPeriodLike & { status?: string }
+      >(
         "POST",
         `/subscriptions/${subId}`,
         { cancel_at_period_end: true },
         universityStripeKey(),
       );
+      const unpaid = sub.status === "past_due" || sub.status === "unpaid";
+      if (unpaid) {
+        await stripeRequest(
+          "DELETE",
+          `/subscriptions/${subId}`,
+          undefined,
+          universityStripeKey(),
+        );
+      }
       // Since Stripe 2025-03-31.basil the period sits on the items; reading
       // only the old top-level field gave an Invalid Date that threw below and
       // answered 500 for a cancel Stripe had already applied.
-      const accessUntil = subscriptionPeriod(sub).end;
+      const accessUntil = unpaid ? new Date() : subscriptionPeriod(sub).end;
       // Persist the reason AFTER Stripe confirms — we only log churn feedback
       // for cancels that actually took effect.
       try {
@@ -3583,7 +3605,7 @@ export function portalRoutes(db: Db): Router {
       }
       void svc.logAction(accountId, "university_cancel_requested", {});
       res.json({
-        status: "canceling",
+        status: unpaid ? "canceled" : "canceling",
         accessUntil: accessUntil ? accessUntil.toISOString() : null,
       });
     } catch (err) {

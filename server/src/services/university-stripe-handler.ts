@@ -29,7 +29,14 @@
 //         canceled | incomplete_expired → cancelled
 //         (anything else, incl. paused) → leaves both rows untouched (no-op)
 //       A 'pending' row can only be cancelled here, never activated or marked
-//       past_due.
+//       past_due, and a 'cancelled' row stays cancelled.
+//       The first past_due message stamps the member's past_due_since and sends
+//       the card-bounce email; university-access.ts closes the member area two
+//       weeks later. 'active' clears the date.
+//
+//   refreshOverdueUniversitySubscriptions(db)
+//     - Daily, from the day-3 reminder job: asks Stripe how each past_due
+//       subscription stands and passes any other answer to the handler above.
 //       Note: unlike Watchtower, the University status CHECK is
 //       (pending|active|past_due|cancelled) — there is no 'paused' member
 //       state, so a Stripe `paused` is a deliberate no-op here.
@@ -50,7 +57,7 @@
 // $X/mo Watchtower template (services/watchtower-stripe-handler.ts).
 // ---------------------------------------------------------------------------
 
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, ne, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   universityMembers,
@@ -62,6 +69,7 @@ import { logActivity } from "./activity-log.js";
 import { issueService } from "./issues.js";
 import { sendCreditscoreEmail } from "./creditscore-email-callback.js";
 import { sendBrevoEmail } from "./brevo.js";
+import { stripeRequest, universityStripeKey } from "./stripe-client.js";
 import { subscriptionPeriod, type StripeSubscriptionPeriodLike } from "./stripe-shapes.js";
 import {
   UNIVERSITY_LOGIN_URL,
@@ -80,7 +88,7 @@ import {
   foundingCap,
   isFoundingEligible,
 } from "./university-founding.js";
-import { UNIVERSITY_ACCESS_STATUSES } from "./university-access.js";
+import { UNIVERSITY_LIVE_STATUSES } from "./university-access.js";
 import { logger } from "../middleware/logger.js";
 
 const COMPANY_ID =
@@ -354,12 +362,19 @@ export async function handleUniversityCheckout(
 
   // --- Subscription row (idempotent on stripe_subscription_id) ---
   const existingSub = await db
-    .select({ id: universitySubscriptions.id })
+    .select({
+      id: universitySubscriptions.id,
+      status: universitySubscriptions.status,
+    })
     .from(universitySubscriptions)
     .where(
       eq(universitySubscriptions.stripeSubscriptionId, stripeSubscriptionId),
     )
     .limit(1);
+  // A redelivery of a checkout whose subscription has since failed or ended says
+  // nothing about today: it must not reopen the membership.
+  const outdated =
+    existingSub[0]?.status === "past_due" || existingSub[0]?.status === "cancelled";
 
   let subscriptionId: string;
   let created: boolean;
@@ -368,7 +383,7 @@ export async function handleUniversityCheckout(
       .update(universitySubscriptions)
       .set({
         // An 'unpaid' redelivery must not undo a later invoice.paid.
-        ...(awaitingPayment ? {} : { status }),
+        ...(awaitingPayment || outdated ? {} : { status }),
         plan,
         stripePriceId,
         unitAmountCents,
@@ -416,10 +431,11 @@ export async function handleUniversityCheckout(
   let founding: boolean;
   if (
     existingMember[0]
-    && awaitingPayment
-    && UNIVERSITY_ACCESS_STATUSES.includes(existingMember[0].status)
+    && (outdated
+      || (awaitingPayment
+        && UNIVERSITY_LIVE_STATUSES.includes(existingMember[0].status)))
   ) {
-    // Already has access: money that has not arrived takes nothing away.
+    // Already a member: money that has not arrived takes nothing away.
     memberId = existingMember[0].id;
     founding = existingMember[0].founding;
   } else if (existingMember[0]) {
@@ -650,6 +666,40 @@ async function cancelMemberIfNothingLive(
   return cancelled.length > 0;
 }
 
+// The renewal payment failed. Starts the two weeks (university-access.ts) if this
+// is news; later messages about the same failure keep the first date. A member
+// with another subscription that is paid is left alone. Returns true when it
+// started.
+async function markMemberOverdue(
+  db: Db,
+  row: { memberId: string | null; email: string | null },
+  now: Date,
+): Promise<boolean> {
+  if (!row.memberId && !row.email) return false;
+  const marked = await db
+    .update(universityMembers)
+    .set({ status: "past_due", pastDueSince: now, updatedAt: now })
+    .where(
+      and(
+        row.memberId
+          ? eq(universityMembers.id, row.memberId)
+          : sql`LOWER(${universityMembers.email}) = ${row.email!.toLowerCase()}`,
+        or(
+          ne(universityMembers.status, "past_due"),
+          isNull(universityMembers.pastDueSince),
+        ),
+        sql`NOT EXISTS (
+          SELECT 1 FROM ${universitySubscriptions}
+          WHERE ${universitySubscriptions.status} = 'active'
+            AND (${universitySubscriptions.memberId} = ${universityMembers.id}
+              OR LOWER(${universitySubscriptions.email}) = LOWER(${universityMembers.email}))
+        )`,
+      ),
+    )
+    .returning({ id: universityMembers.id });
+  return marked.length > 0;
+}
+
 // ---------------------------------------------------------------------------
 // customer.subscription.updated
 // ---------------------------------------------------------------------------
@@ -694,7 +744,8 @@ export async function handleUniversitySubscriptionUpdated(
 
   // A 'pending' row has not been paid for, so only invoice.paid may activate
   // it: Stripe's subscription status can run ahead of a bank debit, and
-  // 'past_due' would grant access too. Cancelling still applies.
+  // 'past_due' would grant access too. 'cancelled' is final at Stripe, so a
+  // message that arrives late must not bring it back. Cancelling still applies.
   const bySubscription = eq(universitySubscriptions.stripeSubscriptionId, sub.id);
   const updatedSubs = await db
     .update(universitySubscriptions)
@@ -704,7 +755,7 @@ export async function handleUniversitySubscriptionUpdated(
         ? bySubscription
         : and(
             bySubscription,
-            sql`${universitySubscriptions.status} IS DISTINCT FROM 'pending'`,
+            sql`COALESCE(${universitySubscriptions.status}, '') NOT IN ('pending', 'cancelled')`,
           ),
     )
     .returning({
@@ -715,18 +766,21 @@ export async function handleUniversitySubscriptionUpdated(
 
   // Mirror onto the member entity. We match members through the subscription's
   // member_id when present, else fall back to the subscription email.
+  const newlyOverdue: typeof updatedSubs = [];
   for (const row of updatedSubs) {
     if (status === "cancelled") {
       await cancelMemberIfNothingLive(db, row, now);
+    } else if (status === "past_due") {
+      if (await markMemberOverdue(db, row, now)) newlyOverdue.push(row);
     } else if (row.memberId) {
       await db
         .update(universityMembers)
-        .set({ status, updatedAt: now })
+        .set({ status, pastDueSince: null, updatedAt: now })
         .where(eq(universityMembers.id, row.memberId));
     } else if (row.email) {
       await db
         .update(universityMembers)
-        .set({ status, updatedAt: now })
+        .set({ status, pastDueSince: null, updatedAt: now })
         .where(sql`LOWER(${universityMembers.email}) = ${row.email.toLowerCase()}`);
     }
   }
@@ -734,7 +788,7 @@ export async function handleUniversitySubscriptionUpdated(
   if (updatedSubs.length === 0) {
     logger.warn(
       { stripeSubscriptionId: sub.id, status },
-      "university-stripe-handler: subscription.updated received but no matching non-pending row",
+      "university-stripe-handler: subscription.updated received but no matching row it may change",
     );
   } else {
     logger.info(
@@ -754,30 +808,59 @@ export async function handleUniversitySubscriptionUpdated(
       );
     }
 
-    // Card-bounce email (touch 1). Only on the past_due transition. Non-fatal:
-    // a mail failure must never break the webhook. Templates live storefront-side.
-    if (status === "past_due") {
-      for (const row of updatedSubs) {
-        if (!row.email) continue;
-        try {
-          await sendCreditscoreEmail({
-            kind: "university_past_due",
-            to: row.email,
-            data: {
-              manageBillingUrl: UNIVERSITY_MANAGE_BILLING_URL,
-              touch: 1,
-            },
-          });
-        } catch (err) {
-          logger.error(
-            { err, email: row.email, kind: "university_past_due" },
-            "university-stripe-handler: past_due email failed (non-fatal)",
-          );
-        }
+    // Card-bounce email (touch 1), once per failure. Non-fatal: a mail failure
+    // must never break the webhook. Templates live storefront-side.
+    for (const row of newlyOverdue) {
+      if (!row.email) continue;
+      try {
+        await sendCreditscoreEmail({
+          kind: "university_past_due",
+          to: row.email,
+          data: {
+            manageBillingUrl: UNIVERSITY_MANAGE_BILLING_URL,
+            touch: 1,
+          },
+        });
+      } catch (err) {
+        logger.error(
+          { err, email: row.email, kind: "university_past_due" },
+          "university-stripe-handler: past_due email failed (non-fatal)",
+        );
       }
     }
   }
   return { matched: updatedSubs.length, status };
+}
+
+/**
+ * Ask Stripe how each overdue subscription stands and mirror the answer. Without
+ * this, a 'paid' message that got lost or came out of order would leave a paying
+ * member locked out. The day-3 reminder job runs it daily, before any reminder.
+ */
+export async function refreshOverdueUniversitySubscriptions(db: Db): Promise<void> {
+  const overdue = await db
+    .select({ id: universitySubscriptions.stripeSubscriptionId })
+    .from(universitySubscriptions)
+    .where(eq(universitySubscriptions.status, "past_due"));
+  for (const { id } of overdue) {
+    if (!id) continue;
+    try {
+      const { status } = await stripeRequest<{ status: string }>(
+        "GET",
+        `/subscriptions/${id}`,
+        undefined,
+        universityStripeKey(),
+      );
+      if (mapStripeStatus(status) !== "past_due") {
+        await handleUniversitySubscriptionUpdated(db, { id, status });
+      }
+    } catch (err) {
+      logger.error(
+        { err, stripeSubscriptionId: id },
+        "university-stripe-handler: could not check an overdue subscription with Stripe (non-fatal)",
+      );
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------

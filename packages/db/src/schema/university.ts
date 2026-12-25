@@ -57,6 +57,10 @@ export const universityMembers = pgTable(
     // the rate is locked regardless of later cap changes (see migration 0129).
     founding: boolean("founding").notNull().default(false),
     joinedAt: timestamp("joined_at", { withTimezone: true }),
+    // When the renewal payment first failed (migration 0164). Only read while
+    // status is 'past_due'; services/university-access.ts closes the member area
+    // two weeks after it.
+    pastDueSince: timestamp("past_due_since", { withTimezone: true }),
     // Invisible-agent identity (ADMIN-ONLY; see migration 0136). NEVER serialized
     // into the member-facing community feed — buildAuthor() stays the sole author
     // gateway and returns only { displayName, handle, isYou, isMark }.
