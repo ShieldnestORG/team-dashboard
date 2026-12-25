@@ -86,6 +86,7 @@ Storefront-side route changes (coherencedaddy-landing):
 ## Rules
 
 - **Where new pricing goes:** team-dashboard DB (`creditscore_plans`, `bundle_plans`, etc.) — **never** hardcoded in storefront.
+- **The one price list:** `packages/shared/src/pricing-catalog.json` ([Prices](PRICING.md), [Change a price](guides/change-a-price.md)).
 - **Where new Stripe webhooks go:** team-dashboard — single pipeline, one signature verifier, one pool of event handlers.
 - **Where UI lives:** coherencedaddy-landing — pricing pages, checkout CTAs, report viewers, marketing copy.
 - **Where crons run:**

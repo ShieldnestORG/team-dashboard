@@ -41,7 +41,7 @@ Plan: use a Claude browser agent to capture real screenshots from the live produ
 ### Products
 - [ ] `placeholder-creditscore-hero.png` — CreditScore report hero view, big numeric score, trend below
 - [ ] `placeholder-creditscore-trend.png` — 30-day trend chart on CreditScore report
-- [ ] `placeholder-creditscore-tiers.png` — three-column pricing showing $29 / $49 / $149 tiers
+- [ ] `placeholder-creditscore-tiers.png` — four-column pricing showing $19 / $49 / $199 / $499 tiers
 - [ ] `placeholder-directory-listing.png` — example live directory listing page for a real client
 - [ ] `placeholder-directory-tiers.png` — Directory Listings pricing tiers (Featured / Verified / Boosted)
 - [ ] `placeholder-partner-network.png` — example partner microsite editorial page mentioning a business

@@ -45,6 +45,7 @@ import {
   directoryListingsWebhookRoutes,
 } from "./routes/directory-listings.js";
 import { bundleRoutes, bundleWebhookRouter } from "./routes/bundles.js";
+import { pricingRoutes } from "./routes/pricing.js";
 import { creditscoreRoutes, creditscoreWebhookRouter } from "./routes/creditscore.js";
 import { llmsTxtRoutes } from "./routes/llms-txt.js";
 import { houseAdsRoutes } from "./routes/house-ads.js";
@@ -360,6 +361,7 @@ export async function createApp(
   api.use("/intel-billing", intelBillingRoutes(db));
   api.use("/directory-listings", directoryListingsRoutes(db));
   api.use("/bundles", bundleRoutes(db));
+  api.use("/pricing", pricingRoutes());
   api.use("/creditscore", creditscoreRoutes(db));
   api.use("/llms-txt", llmsTxtRoutes(db));
   api.use("/house-ads", houseAdsRoutes(db, opts.storageService));

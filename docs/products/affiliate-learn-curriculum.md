@@ -142,8 +142,8 @@ interface Step {
 - **Subtitle:** "A credit score, but for whether ChatGPT trusts your business."
 - **Steps (proposed):**
   1. **What it is in one sentence.** It's a score between 0 and 100 that tells a business owner how visible and trustworthy their site looks to an AI.
-  2. **How it works (we do the work, they do nothing).** Every 6 hours we scan their site and rescore. They don't touch it. They get an email when the score changes.
-  3. **What the three tiers get them.** One-time $29 audit (one scan, static report). $49/mo Starter (ongoing scans, trend chart, email alerts). $149/mo Pro (everything + competitor tracking + monthly coaching doc). Screenshot the actual report at each tier so the affiliate can recognize it.
+  2. **How it works (we do the work, they do nothing).** Every month (every week on Pro) we rescan their site and rescore. They don't touch it. They get an email when the score changes.
+  3. **What the tiers get them.** One-time $19 audit (one scan, static report). $49/mo Starter (ongoing scans, trend chart, email alerts). $199/mo Growth (adds competitor tracking and monthly page and schema drafts). $499/mo Pro (weekly rescans, more drafts, monthly coaching doc). Screenshot the actual report at each tier so the affiliate can recognize it.
   4. **What the owner actually does each month.** Opens one email. Maybe forwards a note to their web person. That's it.
   5. **What a good pitch sounds like.** Keep it about the owner, not the tech. "Want to see what your site looks like through ChatGPT's eyes? Takes 60 seconds, costs nothing." Let the product do the selling.
   6. **Where to send them to try it free.** coherencedaddy.com — the free scan is a real thing, not a trap. They don't even need to sign up.
@@ -167,7 +167,7 @@ interface Step {
 - **Steps (proposed):**
   1. **What it is in one sentence.** A network of editorial microsites that write about real businesses by name. Monthly mentions, real content, real links.
   2. **Why LLMs care about this.** AIs learn who's trustworthy by seeing consistent, varied mentions across multiple sources. One site saying you're great = ignored. Five sites over three months = cited.
-  3. **The three tiers.** Proof $49/mo (one mention/month), Performance $149/mo (three mentions + their own microsite page), Premium $499/mo (adds monthly editorial feature + inbound contact form).
+  3. **The three tiers.** Proof $49/mo (2 mentions/month; a hosted microsite if they have no website), Performance $149/mo (8 mentions/month), Premium $499/mo (20 mentions/month, adds monthly editorial feature + inbound contact form).
   4. **What the owner does.** Sends us three bullet points about what they do. Once. At signup.
   5. **What we do.** Write the content, place it, rotate sites, refresh monthly so LLM crawlers keep seeing fresh material.
   6. **Addressing "is this a link farm."** Include a real example showing editorial quality. Show, don't tell.
@@ -178,7 +178,7 @@ interface Step {
 - **Steps (proposed):**
   1. **Who this is for.** Agencies, consultancies, and SaaS companies that want to build on top of our data — not for most walk-in owner conversations. Know when to skip this one.
   2. **What it does.** Gives a developer access to AI visibility data as raw JSON.
-  3. **The four tiers.** Free $0 (100 req/mo, attribution required), Starter $19/mo (5k req), Pro $49/mo (50k req + team), Scale $199/mo (500k req + priority).
+  3. **The four tiers.** Free $0 (1,000 req/mo, attribution required), Starter $19/mo (100k req), Pro $49/mo (500k req + team), Enterprise $199/mo (5M req + priority).
   4. **How to spot a candidate.** They mention a dev team. They say "can we integrate this." They ask about white-labeling.
   5. **What NOT to do.** Don't pitch this to a plumber. Know when to set it down.
 
@@ -195,7 +195,7 @@ interface Step {
   1. **What's in it.** CreditScore Starter + Directory Featured + Partner Proof. Screenshot each inside the bundle.
   2. **Why it's the right entry point.** Three products instead of one. 33% cheaper than buying them separately. One invoice.
   3. **What the owner does each month.** Reads one email digest. Approves content at signup and never again unless they want to.
-  4. **What we do each month.** Rescan site every 6 hours. Refresh directory listing. Place monthly brand mention across the partner network. Send one consolidated report.
+  4. **What we do each month.** Rescan site monthly. Refresh directory listing. Place 2 brand mentions a month across the partner network. Send one consolidated report.
   5. **How to present it.** Lead with the outcome, not the ingredients. "For $199 a month, your business shows up in AI answers, gets mentioned on other sites every month, and gets watched and coached automatically. You get one email a month. That's the whole relationship."
 - **Screenshots:** bundle page on public site, consolidated monthly report, dashboard view
 

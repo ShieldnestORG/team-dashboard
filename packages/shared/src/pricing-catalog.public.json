@@ -1,0 +1,378 @@
+{
+  "version": 1,
+  "updated": "2026-12-25",
+  "currency": "usd",
+  "products": [
+    {
+      "id": "site-score",
+      "name": "Site Score",
+      "status": "on_sale",
+      "plans": [
+        {
+          "slug": "report_onetime",
+          "name": "One-Time Report",
+          "amount_cents": 1900,
+          "interval": "one_time"
+        },
+        {
+          "slug": "starter_monthly",
+          "name": "Starter",
+          "amount_cents": 4900,
+          "interval": "month",
+          "limits": {
+            "domains": 1
+          }
+        },
+        {
+          "slug": "growth_monthly",
+          "name": "Growth",
+          "amount_cents": 19900,
+          "interval": "month",
+          "limits": {
+            "domains": 1,
+            "page_drafts_per_month": 2,
+            "schema_drafts_per_month": 1,
+            "competitor_domains": 3
+          }
+        },
+        {
+          "slug": "growth_annual",
+          "name": "Growth (Annual)",
+          "amount_cents": 118800,
+          "interval": "year",
+          "limits": {
+            "domains": 1,
+            "page_drafts_per_month": 2,
+            "schema_drafts_per_month": 1,
+            "competitor_domains": 3
+          }
+        },
+        {
+          "slug": "pro_monthly",
+          "name": "Pro",
+          "amount_cents": 49900,
+          "interval": "month",
+          "limits": {
+            "domains": 1,
+            "page_drafts_per_month": 4,
+            "schema_drafts_per_month": 2,
+            "competitor_domains": 5
+          }
+        }
+      ]
+    },
+    {
+      "id": "bundles",
+      "name": "Bundles",
+      "status": "on_sale",
+      "plans": [
+        {
+          "slug": "aeo_starter",
+          "name": "AEO Starter",
+          "amount_cents": 19900,
+          "interval": "month"
+        },
+        {
+          "slug": "aeo_starter_annual",
+          "name": "AEO Starter (billed annually, per month)",
+          "amount_cents": 15900,
+          "interval": "month",
+          "limits": {
+            "billed": "annually"
+          }
+        },
+        {
+          "slug": "aeo_growth",
+          "name": "AEO Growth",
+          "amount_cents": 49900,
+          "interval": "month"
+        },
+        {
+          "slug": "aeo_growth_annual",
+          "name": "AEO Growth (billed annually, per month)",
+          "amount_cents": 39900,
+          "interval": "month",
+          "limits": {
+            "billed": "annually"
+          }
+        },
+        {
+          "slug": "aeo_scale",
+          "name": "AEO Scale",
+          "amount_cents": 129900,
+          "interval": "month"
+        },
+        {
+          "slug": "aeo_scale_annual",
+          "name": "AEO Scale (billed annually, per month)",
+          "amount_cents": 104900,
+          "interval": "month",
+          "limits": {
+            "billed": "annually"
+          }
+        },
+        {
+          "slug": "all_inclusive",
+          "name": "All-Inclusive",
+          "amount_cents": 249900,
+          "interval": "month"
+        },
+        {
+          "slug": "all_inclusive_annual",
+          "name": "All-Inclusive (billed annually, per month)",
+          "amount_cents": 249900,
+          "interval": "month",
+          "limits": {
+            "billed": "annually"
+          }
+        }
+      ]
+    },
+    {
+      "id": "intel-api",
+      "name": "Intel API",
+      "status": "on_sale",
+      "plans": [
+        {
+          "slug": "free",
+          "name": "Free",
+          "amount_cents": 0,
+          "interval": "month",
+          "limits": {
+            "requests_per_month": 1000,
+            "rate_limit_per_min": 60,
+            "overage_cents_per_1k": 0
+          }
+        },
+        {
+          "slug": "starter",
+          "name": "Starter",
+          "amount_cents": 1900,
+          "interval": "month",
+          "limits": {
+            "requests_per_month": 100000,
+            "rate_limit_per_min": 300,
+            "overage_cents_per_1k": 10
+          }
+        },
+        {
+          "slug": "pro",
+          "name": "Pro",
+          "amount_cents": 4900,
+          "interval": "month",
+          "limits": {
+            "requests_per_month": 500000,
+            "rate_limit_per_min": 1000,
+            "overage_cents_per_1k": 5
+          }
+        },
+        {
+          "slug": "enterprise",
+          "name": "Enterprise",
+          "amount_cents": 19900,
+          "interval": "month",
+          "limits": {
+            "requests_per_month": 5000000,
+            "rate_limit_per_min": 5000,
+            "overage_cents_per_1k": 3
+          }
+        }
+      ]
+    },
+    {
+      "id": "coherent-education",
+      "name": "Coherent Education",
+      "status": "on_sale",
+      "plans": [
+        {
+          "slug": "monthly",
+          "name": "Monthly",
+          "amount_cents": 7900,
+          "interval": "month"
+        },
+        {
+          "slug": "annual",
+          "name": "Annual",
+          "amount_cents": 79000,
+          "interval": "year"
+        }
+      ]
+    },
+    {
+      "id": "coherent-education-founding",
+      "name": "Coherent Education (founding rate)",
+      "status": "grandfathered",
+      "plans": [
+        {
+          "slug": "monthly",
+          "name": "Founding monthly",
+          "amount_cents": 5000,
+          "interval": "month"
+        },
+        {
+          "slug": "annual",
+          "name": "Founding annual",
+          "amount_cents": 50000,
+          "interval": "year"
+        }
+      ]
+    },
+    {
+      "id": "voice-addon",
+      "name": "Voice add-on",
+      "status": "on_sale",
+      "plans": [
+        {
+          "slug": "1hr",
+          "name": "+1 hour a month",
+          "amount_cents": 1000,
+          "interval": "month",
+          "limits": {
+            "voice_seconds_per_month": 3600
+          }
+        },
+        {
+          "slug": "2p5hr",
+          "name": "+2.5 hours a month",
+          "amount_cents": 2000,
+          "interval": "month",
+          "limits": {
+            "voice_seconds_per_month": 9000
+          }
+        }
+      ]
+    },
+    {
+      "id": "watchtower",
+      "name": "Watchtower",
+      "status": "on_sale",
+      "plans": [
+        {
+          "slug": "monthly",
+          "name": "Watchtower",
+          "amount_cents": 4900,
+          "interval": "month",
+          "limits": {
+            "prompts": 25
+          }
+        }
+      ]
+    },
+    {
+      "id": "directory-listings",
+      "name": "Directory Listings",
+      "status": "on_sale",
+      "plans": [
+        {
+          "slug": "featured",
+          "name": "Featured",
+          "amount_cents": 19900,
+          "interval": "month"
+        },
+        {
+          "slug": "verified",
+          "name": "Verified",
+          "amount_cents": 49900,
+          "interval": "month"
+        },
+        {
+          "slug": "boosted",
+          "name": "Boosted",
+          "amount_cents": 149900,
+          "interval": "month"
+        }
+      ]
+    },
+    {
+      "id": "partner-network",
+      "name": "Partner Network",
+      "status": "on_sale",
+      "plans": [
+        {
+          "slug": "proof",
+          "name": "Proof",
+          "amount_cents": 4900,
+          "interval": "month",
+          "limits": {
+            "mentions_per_month": 2
+          }
+        },
+        {
+          "slug": "performance",
+          "name": "Performance",
+          "amount_cents": 14900,
+          "interval": "month",
+          "limits": {
+            "mentions_per_month": 8
+          }
+        },
+        {
+          "slug": "premium",
+          "name": "Premium",
+          "amount_cents": 49900,
+          "interval": "month",
+          "limits": {
+            "mentions_per_month": 20
+          }
+        }
+      ]
+    },
+    {
+      "id": "aeo-pack",
+      "name": "AEO pack",
+      "status": "on_sale",
+      "plans": [
+        {
+          "slug": "aeo_pack",
+          "name": "AEO pack",
+          "amount_cents": 4900,
+          "interval": "one_time"
+        }
+      ]
+    },
+    {
+      "id": "llms-txt-generator",
+      "name": "llms.txt generator",
+      "status": "not_on_sale",
+      "plans": [
+        {
+          "slug": "llms_txt_generator_one_time",
+          "name": "One generation",
+          "amount_cents": 1900,
+          "interval": "one_time"
+        }
+      ]
+    },
+    {
+      "id": "agents",
+      "name": "Agent plans",
+      "status": "not_on_sale",
+      "plans": [
+        {
+          "slug": "starter",
+          "name": "Starter",
+          "amount_cents": 7900,
+          "interval": "month"
+        },
+        {
+          "slug": "growth",
+          "name": "Growth",
+          "amount_cents": 19900,
+          "interval": "month"
+        },
+        {
+          "slug": "pro",
+          "name": "Pro",
+          "amount_cents": 49900,
+          "interval": "month"
+        },
+        {
+          "slug": "command",
+          "name": "Command",
+          "amount_cents": 149900,
+          "interval": "month"
+        }
+      ]
+    }
+  ]
+}

@@ -18,13 +18,13 @@ One invoice. Every Coherence Daddy product at its highest tier. Positioned as th
 
 | Product | Tier Included | Standalone Value |
 |---------|--------------|-----------------|
-| CreditScore Monitoring | Pro — 3 domains | $149/mo |
+| CreditScore Monitoring | Pro — 3 domains | $499/mo |
 | Directory Listing | Boosted | $1,499/mo |
 | Partner Network | Premium | $499/mo |
 | Intel API | Enterprise | $199/mo |
-| **All-Inclusive Total** | | **$2,346/mo standalone → $2,499/mo** |
+| **All-Inclusive Total** | | **$2,696/mo standalone → $2,499/mo** |
 
-*Note: All-Inclusive is priced at a slight premium over individual products because of the managed service wrapper — dedicated agent team, priority support, and a unified account manager (Sage). The $153/mo premium buys coordination and priority.*
+*Note: All-Inclusive is $197/mo under the individual products (counting one Pro subscription, which covers one domain) and adds the managed service wrapper — dedicated agent team, priority support, and a unified account manager (Sage).*
 
 **No monthly option** — annual contract only. Minimum 12-month commitment.
 
