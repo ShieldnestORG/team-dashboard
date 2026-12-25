@@ -27,6 +27,7 @@ import { verifyStripeSignature, stripeRequest } from "../services/stripe-client.
 import {
   invoiceSubscriptionId,
   invoiceSubscriptionPeriod,
+  refundedChargeInvoiceId,
   subscriptionPeriod,
   type StripeInvoiceLineLike,
   type StripeSubscriptionPeriodLike,
@@ -353,7 +354,7 @@ export function directoryListingsRoutes(db: Db): Router {
 //   `parent.subscription_details.metadata` (basil and later; the live webhook
 //   endpoints run 2026-06-24.dahlia per docs/deploy/stripe-runbook.md) or
 //   `subscription_details.metadata` (before basil).
-// - A Charge no longer carries `invoice`; see refundedChargeInvoiceId below.
+// - A Charge no longer carries `invoice`; see refundedChargeInvoiceId there.
 // ---------------------------------------------------------------------------
 type StripeInvoiceLike = {
   subscription?: string | null;
@@ -374,39 +375,6 @@ function stripeEventSource(obj: Record<string, unknown> | undefined): string | u
     o.subscription_details?.metadata?.source ??
     undefined
   );
-}
-
-// The invoice a refunded charge paid. Stripe 2025-03-31.basil removed
-// `invoice` from the Charge and the PaymentIntent; the link is an
-// InvoicePayment, listed with payment[type]=payment_intent and
-// payment[payment_intent]=<id> (changelog basil/2025-03-31, "Adds support for
-// multiple (partial) payments on invoices"; docs.stripe.com/api/invoice-payment).
-// Before basil the charge, or failing that its PaymentIntent, names it. REST
-// calls get the account's default API version, which is not recorded here, so
-// both are tried.
-async function refundedChargeInvoiceId(charge: {
-  invoice?: string | null;
-  payment_intent?: string | null;
-}): Promise<string | null> {
-  if (typeof charge.invoice === "string") return charge.invoice;
-  if (typeof charge.payment_intent !== "string") return null;
-  const query = new URLSearchParams({
-    "payment[type]": "payment_intent",
-    "payment[payment_intent]": charge.payment_intent,
-    limit: "1",
-  });
-  const payments = await stripeRequest<{ data?: Array<{ invoice?: string | { id?: string } | null }> }>(
-    "GET",
-    `/invoice_payments?${query.toString()}`,
-  );
-  const paid = payments.data?.[0]?.invoice;
-  if (typeof paid === "string") return paid;
-  if (paid?.id) return paid.id;
-  const intent = await stripeRequest<{ invoice?: string | null }>(
-    "GET",
-    `/payment_intents/${encodeURIComponent(charge.payment_intent)}`,
-  );
-  return typeof intent.invoice === "string" ? intent.invoice : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -766,7 +734,7 @@ async function handlePartnerStripeEvent(
       const charge = obj as { id?: string; invoice?: string | null; payment_intent?: string | null };
       let invoiceId: string | null;
       try {
-        invoiceId = await refundedChargeInvoiceId(charge);
+        invoiceId = await refundedChargeInvoiceId(charge, (path) => stripeRequest("GET", path));
       } catch (err) {
         logger.error(
           { err, chargeId: charge.id },

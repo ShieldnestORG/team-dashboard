@@ -7,6 +7,7 @@
 //    `invoice.parent.subscription_details.subscription`;
 //  - an invoice line's `type` / `subscription`: now `parent.type =
 //    "subscription_item_details"` and `parent.subscription_item_details.subscription`.
+//  - a refunded Charge's `invoice`: the link is an InvoicePayment, a call of its own.
 // The live webhook endpoints run 2026-06-24.dahlia (docs/deploy/stripe-runbook.md).
 // REST calls carry no Stripe-Version header (services/stripe-client.ts), so they
 // get the account's default version, which nothing here records. Each reader
@@ -92,4 +93,35 @@ export function invoiceSubscriptionPeriod(
   }
   if (!best) return null;
   return { start: fromUnix(best.period?.start), end: fromUnix(best.period?.end) as Date };
+}
+
+// The invoice a refunded charge paid. Stripe 2025-03-31.basil removed
+// `invoice` from the Charge and the PaymentIntent; the link is an
+// InvoicePayment, listed with payment[type]=payment_intent and
+// payment[payment_intent]=<id> (changelog basil/2025-03-31, "Adds support for
+// multiple (partial) payments on invoices"; docs.stripe.com/api/invoice-payment).
+// Before basil the charge, or failing that its PaymentIntent, names it. REST
+// calls get the account's default API version, which is not recorded here, so
+// both are tried. `get` is the caller's GET, on the caller's Stripe account.
+export async function refundedChargeInvoiceId(
+  charge: { invoice?: string | null; payment_intent?: string | null },
+  get: <T>(path: string) => Promise<T>,
+): Promise<string | null> {
+  if (typeof charge.invoice === "string") return charge.invoice;
+  if (typeof charge.payment_intent !== "string") return null;
+  const query = new URLSearchParams({
+    "payment[type]": "payment_intent",
+    "payment[payment_intent]": charge.payment_intent,
+    limit: "1",
+  });
+  const payments = await get<{ data?: Array<{ invoice?: string | { id?: string } | null }> }>(
+    `/invoice_payments?${query.toString()}`,
+  );
+  const paid = payments.data?.[0]?.invoice;
+  if (typeof paid === "string") return paid;
+  if (paid?.id) return paid.id;
+  const intent = await get<{ invoice?: string | null }>(
+    `/payment_intents/${encodeURIComponent(charge.payment_intent)}`,
+  );
+  return typeof intent.invoice === "string" ? intent.invoice : null;
 }

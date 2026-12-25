@@ -39,7 +39,12 @@
 //       that subscription row, and on the member only when no other of their
 //       subscriptions is active or past_due. Rows are kept for history.
 //
-// All three handlers are idempotent. Replaying the same Stripe event must not
+//   handleUniversityRefund(db, charge)
+//     - Fired on `charge.refunded`. All of a payment given back takes back the
+//       referral credit it earned; when it was the newest payment, the
+//       subscription is ended at Stripe too, and the event above does the rest.
+//
+// All handlers are idempotent. Replaying the same Stripe event must not
 // create duplicate rows or corrupt state — `handleUniversityCheckout` looks up
 // an existing subscription by `stripe_subscription_id` first and an existing
 // member by `email`; the two subscription handlers are pure UPDATEs.
@@ -62,7 +67,15 @@ import { logActivity } from "./activity-log.js";
 import { issueService } from "./issues.js";
 import { sendCreditscoreEmail } from "./creditscore-email-callback.js";
 import { sendBrevoEmail } from "./brevo.js";
-import { subscriptionPeriod, type StripeSubscriptionPeriodLike } from "./stripe-shapes.js";
+import { stripeRequest, universityStripeKey } from "./stripe-client.js";
+import {
+  invoiceSubscriptionId,
+  refundedChargeInvoiceId,
+  subscriptionPeriod,
+  type StripeInvoiceSubscriptionLike,
+  type StripeSubscriptionPeriodLike,
+} from "./stripe-shapes.js";
+import { handleReferralRefund } from "./university-referrals.js";
 import {
   UNIVERSITY_LOGIN_URL,
   UNIVERSITY_LESSON_URL,
@@ -847,6 +860,85 @@ export async function handleUniversitySubscriptionDeleted(
     }
   }
   return { matched: updatedSubs.length };
+}
+
+// ---------------------------------------------------------------------------
+// charge.refunded
+// ---------------------------------------------------------------------------
+
+export type UniversityRefundedCharge = {
+  id: string;
+  customer?: string | null;
+  /** True only when all of the payment was given back, not a part of it. */
+  refunded?: boolean;
+  invoice?: string | null;
+  payment_intent?: string | null;
+};
+
+/**
+ * All of a membership payment was given back (owner, 2026-12-24): the referral
+ * credit that payment earned is taken back, and when it was the newest payment
+ * the membership ends at once. Part of a payment given back changes nothing.
+ *
+ * Throws when Stripe cannot be asked, so that Stripe delivers the event again;
+ * every step can run twice.
+ */
+export async function handleUniversityRefund(
+  db: Db,
+  charge: UniversityRefundedCharge,
+): Promise<void> {
+  if (!charge.refunded || !charge.customer) return;
+
+  // All products bill on one Stripe account, so this endpoint hears of every
+  // refund. Ask Stripe only about our members' ones.
+  const subs = await db
+    .select({
+      id: universitySubscriptions.stripeSubscriptionId,
+      status: universitySubscriptions.status,
+    })
+    .from(universitySubscriptions)
+    .where(eq(universitySubscriptions.stripeCustomerId, charge.customer));
+  if (subs.length === 0) return;
+
+  const key = universityStripeKey();
+  const get = <T>(path: string) => stripeRequest<T>("GET", path, undefined, key);
+
+  const invoiceId = await refundedChargeInvoiceId(charge, get);
+  if (!invoiceId) return;
+  const invoice = await get<StripeInvoiceSubscriptionLike & { created: number }>(
+    `/invoices/${encodeURIComponent(invoiceId)}`,
+  );
+  const subscriptionId = invoiceSubscriptionId(invoice);
+  const sub = subs.find((s) => s.id === subscriptionId);
+  if (!subscriptionId || !sub) return; // something else this member bought
+
+  await handleReferralRefund(db, { ...charge, invoice: invoiceId });
+  if (sub.status === "cancelled") return;
+
+  const newer = await get<{ data?: Array<{ amount_paid?: number }> }>(
+    `/invoices?${new URLSearchParams({
+      subscription: subscriptionId,
+      status: "paid",
+      "created[gt]": String(invoice.created),
+      limit: "100",
+    })}`,
+  );
+  if (newer.data?.some((i) => (i.amount_paid ?? 0) > 0)) {
+    logger.info(
+      { chargeId: charge.id, stripeSubscriptionId: subscriptionId },
+      "university-stripe-handler: refund of an older payment, membership unchanged",
+    );
+    return;
+  }
+
+  // Refunded and ended in one step at Stripe: our row may not know yet.
+  const live = await get<{ status?: string }>(`/subscriptions/${subscriptionId}`);
+  if (live.status === "canceled") return;
+  await stripeRequest("DELETE", `/subscriptions/${subscriptionId}`, undefined, key);
+  logger.info(
+    { chargeId: charge.id, stripeSubscriptionId: subscriptionId },
+    "university-stripe-handler: newest payment refunded in full → subscription ended",
+  );
 }
 
 // ---------------------------------------------------------------------------
