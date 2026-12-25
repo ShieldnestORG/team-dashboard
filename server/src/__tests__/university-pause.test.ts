@@ -4,11 +4,13 @@
 // Runs against a REAL embedded Postgres through the REAL mounted portal route
 // (two presses at the same moment can only be tested on a real database).
 // Stripe is a stand-in. Proves:
-//   - always exactly one month, whatever the request asks for
+//   - exactly one renewal is skipped, whatever the request asks for and on
+//     whatever day of the month the membership renews
 //   - at most one free month in twelve months; the refusal names the next date
 //   - two presses at the same moment give one free month
 //   - a free month Stripe refused is not used up
-//   - refused for a yearly membership and while a payment is failing
+//   - refused for a yearly membership, a failing payment and a set end, all
+//     three read from Stripe, not from our own row
 //   - the membership stays open during the free month
 //
 // Skips cleanly (NO fake pass) if embedded Postgres is unavailable, matching
@@ -60,6 +62,25 @@ const EMAIL = "member@pause.test";
 const SUB_ID = "sub_pause_1";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+/** The subscription as Stripe answers it, renewing at `renewal`. */
+function liveSubscription(renewal: string, extra: Record<string, unknown> = {}) {
+  return {
+    id: SUB_ID,
+    status: "active",
+    cancel_at: null,
+    cancel_at_period_end: false,
+    items: {
+      data: [
+        {
+          current_period_end: Date.parse(renewal) / 1000,
+          price: { recurring: { interval: "month" } },
+        },
+      ],
+    },
+    ...extra,
+  };
+}
+
 const support = await getEmbeddedPostgresTestSupport();
 const pgvectorOnlyBlocker =
   !support.supported && /pgvector|vector/i.test(support.reason ?? "");
@@ -82,7 +103,11 @@ describeDb("POST /university/pause (integration)", () => {
   let cleanup: (() => Promise<void>) | null = null;
   let app!: express.Express;
   let accountId!: string;
+  let live!: Record<string, unknown>;
   const local = useLocalServer();
+
+  /** What was sent to Stripe to change something (the lookup is left out). */
+  const changes = () => mockStripeRequest.mock.calls.filter(([method]) => method !== "GET");
 
   beforeAll(async () => {
     process.env.PORTAL_SESSION_SECRET =
@@ -121,8 +146,9 @@ describeDb("POST /university/pause (integration)", () => {
   });
 
   beforeEach(async () => {
+    live = liveSubscription("2027-01-20T10:00:00Z");
     mockStripeRequest.mockReset();
-    mockStripeRequest.mockResolvedValue({});
+    mockStripeRequest.mockImplementation(async (method: string) => (method === "GET" ? live : {}));
     await db.delete(customerActionLog);
     await db.delete(universitySubscriptions);
     await db.insert(universitySubscriptions).values({
@@ -144,15 +170,27 @@ describeDb("POST /university/pause (integration)", () => {
       .send(body);
   }
 
-  it("is always exactly one month, whatever the request asks for", async () => {
+  // [next renewal, the renewal after it as Stripe dates it, collection resumes]
+  it.each([
+    ["2027-01-20T10:00:00Z", "2027-02-20T10:00:00Z", "2027-02-19T10:00:00.000Z"],
+    ["2027-01-31T10:00:00Z", "2027-02-28T10:00:00Z", "2027-02-27T10:00:00.000Z"],
+    ["2027-02-28T10:00:00Z", "2027-03-31T10:00:00Z", "2027-03-27T10:00:00.000Z"],
+    ["2027-04-30T10:00:00Z", "2027-05-31T10:00:00Z", "2027-05-29T10:00:00.000Z"],
+    ["2027-12-01T10:00:00Z", "2028-01-01T10:00:00Z", "2027-12-31T10:00:00.000Z"],
+  ])("skips the renewal of %s and not the one of %s", async (renewal, after, resumes) => {
+    live = liveSubscription(renewal);
     const res = await pause({ months: 1200 });
     expect(res.status).toBe(200);
-    const [, path, body] = mockStripeRequest.mock.calls[0];
+    expect(res.body).toEqual({ status: "paused", resumesAt: resumes });
+
+    expect(changes()).toHaveLength(1);
+    const [, path, body] = changes()[0];
     expect(path).toBe(`/subscriptions/${SUB_ID}`);
     expect(body.pause_collection.behavior).toBe("void");
-    const days = (body.pause_collection.resumes_at * 1000 - Date.now()) / DAY_MS;
-    expect(days).toBeGreaterThan(27);
-    expect(days).toBeLessThan(32);
+    const resumesAt = body.pause_collection.resumes_at * 1000;
+    expect(resumesAt).toBe(Date.parse(resumes));
+    expect(resumesAt).toBeGreaterThan(Date.parse(renewal));
+    expect(resumesAt).toBeLessThan(Date.parse(after));
   });
 
   it("gives one free month in twelve months, and names the next date", async () => {
@@ -170,7 +208,7 @@ describeDb("POST /university/pause (integration)", () => {
         timeZone: "UTC",
       }),
     );
-    expect(mockStripeRequest).toHaveBeenCalledTimes(1);
+    expect(changes()).toHaveLength(1);
 
     // The membership stays open during the free month.
     const page = await request(local.via(app))
@@ -195,37 +233,39 @@ describeDb("POST /university/pause (integration)", () => {
   });
 
   it("two presses at the same moment give one free month", async () => {
-    mockStripeRequest.mockImplementation(
-      () => new Promise((resolve) => setTimeout(() => resolve({}), 50)),
-    );
+    mockStripeRequest.mockImplementation(async (method: string) => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return method === "GET" ? live : {};
+    });
     const answers = await Promise.all([pause(), pause(), pause(), pause()]);
     expect(answers.map((a) => a.status).sort()).toEqual([200, 409, 409, 409]);
-    expect(mockStripeRequest).toHaveBeenCalledTimes(1);
+    expect(changes()).toHaveLength(1);
     expect(await db.select().from(customerActionLog)).toHaveLength(1);
   });
 
   it("does not use up the free month when Stripe refuses", async () => {
-    mockStripeRequest.mockRejectedValueOnce(new Error("Stripe is down"));
+    mockStripeRequest
+      .mockResolvedValueOnce(live)
+      .mockRejectedValueOnce(new Error("Stripe is down"));
     expect((await pause()).status).toBe(500);
+    expect(changes()).toHaveLength(1);
     expect(await db.select().from(customerActionLog)).toHaveLength(0);
     expect((await pause()).status).toBe(200);
   });
 
-  it("is refused for a yearly membership", async () => {
-    await db
-      .update(universitySubscriptions)
-      .set({ plan: "university_annual" });
+  // Our own row says "monthly, active" in every one of these: Stripe decides.
+  it.each([
+    ["a yearly membership", { items: { data: [{ current_period_end: 1800000000, price: { recurring: { interval: "year" } } }] } }, /by the year/],
+    ["a failing payment", { status: "past_due" }, /update your card/],
+    ["an unpaid membership", { status: "unpaid" }, /update your card/],
+    ["a membership that ends with the period", { cancel_at_period_end: true }, /already set to end/],
+    ["a membership with an end date", { cancel_at: 1800000000 }, /already set to end/],
+  ])("is refused for %s", async (_what, extra, sentence) => {
+    live = liveSubscription("2027-01-20T10:00:00Z", extra);
     const res = await pause();
     expect(res.status).toBe(409);
-    expect(res.body.error).toMatch(/by the year/);
-    expect(mockStripeRequest).not.toHaveBeenCalled();
-  });
-
-  it("is refused while a payment is failing", async () => {
-    await db.update(universitySubscriptions).set({ status: "past_due" });
-    const res = await pause();
-    expect(res.status).toBe(409);
-    expect(res.body.error).toMatch(/update your card/i);
-    expect(mockStripeRequest).not.toHaveBeenCalled();
+    expect(res.body.error).toMatch(sentence);
+    expect(changes()).toHaveLength(0);
+    expect(await db.select().from(customerActionLog)).toHaveLength(0);
   });
 });

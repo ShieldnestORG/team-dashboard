@@ -108,10 +108,12 @@ member can still reach their Stripe billing page. The `/university/cancel`,
 answer 403 once a membership has ended.
 
 A pause is one free month, at most once in twelve months, and the membership stays
-open during it. Each one is a `university_paused` row in `customer_action_log`,
-written before Stripe is asked and removed again if Stripe refuses. `/university/pause`
-answers 409 with a sentence for the member when the free month is used, for a yearly
-membership, and while a payment is failing.
+open during it. It skips exactly one renewal: the server asks Stripe for the renewal
+date and lets collection resume one day before the renewal after that. Each pause is a
+`university_paused` row in `customer_action_log`, written before Stripe is told and
+removed again if Stripe refuses. `/university/pause` answers 409 with a sentence for the
+member when the free month is used, for a yearly membership, while a payment is failing,
+and when the membership is already set to end.
 
 Future work (out of scope for MVP): a customer can have multiple companies and
 a portal session can switch between them.

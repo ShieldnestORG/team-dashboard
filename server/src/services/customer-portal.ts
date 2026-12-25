@@ -1184,8 +1184,8 @@ export function customerPortalService(db: Db) {
   }
 
   /**
-   * The member's most-recent University (Starwise) Stripe subscription — the
-   * one the billing save-flow (cancel / pause / reactivate) operates on.
+   * The member's most-recent University (Starwise) Stripe subscription id —
+   * the one the billing save-flow (cancel / pause / reactivate) operates on.
    *
    * Reads from `university_subscriptions` (written ONLY by the University
    * checkout/webhook, which authenticate with universityStripeKey()), so the
@@ -1196,19 +1196,15 @@ export function customerPortalService(db: Db) {
    * still owns a live subscription they may reactivate), and returns the most
    * recently created row. Null when no subscription id has been recorded yet.
    */
-  async function getUniversitySubscription(accountId: string): Promise<{
-    stripeSubscriptionId: string;
-    plan: string | null;
-    status: string | null;
-  } | null> {
+  async function getUniversityStripeSubscriptionId(
+    accountId: string,
+  ): Promise<string | null> {
     const account = await getAccount(accountId);
     if (!account) return null;
     const email = normalizeEmail(account.email);
     const rows = await db
       .select({
         stripeSubscriptionId: universitySubscriptions.stripeSubscriptionId,
-        plan: universitySubscriptions.plan,
-        status: universitySubscriptions.status,
       })
       .from(universitySubscriptions)
       .where(
@@ -1222,9 +1218,7 @@ export function customerPortalService(db: Db) {
       )
       .orderBy(desc(universitySubscriptions.createdAt))
       .limit(1);
-    const row = rows[0];
-    if (!row?.stripeSubscriptionId) return null;
-    return { ...row, stripeSubscriptionId: row.stripeSubscriptionId };
+    return rows[0]?.stripeSubscriptionId ?? null;
   }
 
   /**
@@ -4053,7 +4047,7 @@ export function customerPortalService(db: Db) {
     isUniversityAccount,
     hasUniversityBillingRecord,
     getUniversityStripeCustomerId,
-    getUniversitySubscription,
+    getUniversityStripeSubscriptionId,
     claimUniversityPause,
     releaseUniversityPause,
     recordCancelFeedback,
