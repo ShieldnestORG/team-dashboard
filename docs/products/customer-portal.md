@@ -113,7 +113,7 @@ date and lets collection resume one day before the renewal after that. Each paus
 `university_paused` row in `customer_action_log`, written before Stripe is told and
 removed again if Stripe refuses. `/university/pause` answers 409 with a sentence for the
 member when the free month is used, for a yearly membership, while a payment is failing,
-and when the membership is already set to end.
+and when the membership is already paused or set to end.
 
 Future work (out of scope for MVP): a customer can have multiple companies and
 a portal session can switch between them.

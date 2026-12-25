@@ -281,6 +281,9 @@ describeDb("POST /university/pause (integration)", () => {
     ["an unpaid membership", { status: "unpaid" }, /update your card/],
     ["a membership that ends with the period", { cancel_at_period_end: true }, /already set to end/],
     ["a membership with an end date", { cancel_at: 1800000000 }, /already set to end/],
+    ["a membership that just ended", { status: "canceled" }, /already set to end/],
+    ["a membership that is paused already", { pause_collection: { resumes_at: 1803902400 } }, /already paused until March 1, 2027\.$/],
+    ["a membership paused by hand, with no end", { pause_collection: { resumes_at: null } }, /already paused\.$/],
   ])("is refused for %s", async (_what, extra, sentence) => {
     live = liveSubscription("2027-01-20T10:00:00Z", extra);
     const res = await pause();

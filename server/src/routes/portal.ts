@@ -3605,6 +3605,13 @@ export function portalRoutes(db: Db): Router {
     if (!resolved) return;
     const { accountId, subId } = resolved;
     const refuse = (error: string) => void res.status(409).json({ error });
+    const day = (date: Date) =>
+      date.toLocaleDateString("en-US", {
+        month: "long",
+        day: "numeric",
+        year: "numeric",
+        timeZone: "UTC",
+      });
 
     let claimId: string | null = null;
     try {
@@ -3615,6 +3622,7 @@ export function portalRoutes(db: Db): Router {
           status?: string;
           cancel_at?: number | null;
           cancel_at_period_end?: boolean;
+          pause_collection?: { resumes_at?: number | null } | null;
           items?: {
             data?: Array<{ price?: { recurring?: { interval?: string } | null } | null }>;
           };
@@ -3634,9 +3642,17 @@ export function portalRoutes(db: Db): Router {
           "Your last payment did not go through, and a pause does not stop that charge. Please update your card first.",
         );
       }
-      if (sub.cancel_at_period_end || sub.cancel_at) {
+      if (sub.status === "canceled" || sub.cancel_at_period_end || sub.cancel_at) {
         return refuse(
           "Your membership is already set to end, so there is no charge to pause.",
+        );
+      }
+      // From an earlier press, or set by hand at Stripe: a second pause would
+      // overwrite its end date.
+      if (sub.pause_collection) {
+        const until = sub.pause_collection.resumes_at;
+        return refuse(
+          `Your membership is already paused${until ? ` until ${day(new Date(until * 1000))}` : ""}.`,
         );
       }
       const renewal = subscriptionPeriod(sub).end;
@@ -3649,14 +3665,8 @@ export function portalRoutes(db: Db): Router {
 
       const claim = await svc.claimUniversityPause(accountId, resumesAt);
       if ("nextPauseAt" in claim) {
-        const next = claim.nextPauseAt.toLocaleDateString("en-US", {
-          month: "long",
-          day: "numeric",
-          year: "numeric",
-          timeZone: "UTC",
-        });
         return refuse(
-          `You have already used your free month. You can pause again from ${next}.`,
+          `You have already used your free month. You can pause again from ${day(claim.nextPauseAt)}.`,
         );
       }
       claimId = claim.claimId;
