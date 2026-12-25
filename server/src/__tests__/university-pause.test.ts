@@ -17,6 +17,7 @@
 // university-notes.test.ts. The skip prints its reason.
 // ---------------------------------------------------------------------------
 
+import { eq } from "drizzle-orm";
 import express from "express";
 import request from "supertest";
 import {
@@ -233,12 +234,32 @@ describeDb("POST /university/pause (integration)", () => {
   });
 
   it("two presses at the same moment give one free month", async () => {
-    mockStripeRequest.mockImplementation(async (method: string) => {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      return method === "GET" ? live : {};
+    // Without the lock both presses can read "no free month yet" and both win.
+    // The test holds the account row itself, so the order never depends on luck.
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let holding!: () => void;
+    const held = new Promise<void>((resolve) => (holding = resolve));
+    const holder = db.transaction(async (tx) => {
+      await tx
+        .select({ id: customerAccounts.id })
+        .from(customerAccounts)
+        .where(eq(customerAccounts.id, accountId))
+        .for("update");
+      holding();
+      await released;
     });
-    const answers = await Promise.all([pause(), pause(), pause(), pause()]);
-    expect(answers.map((a) => a.status).sort()).toEqual([200, 409, 409, 409]);
+    await held;
+
+    const presses = Promise.all([pause(), pause(), pause()]);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const early = await db.select().from(customerActionLog);
+    release();
+    await holder;
+    const answers = await presses;
+
+    expect(early).toHaveLength(0); // all of them waited
+    expect(answers.map((a) => a.status).sort()).toEqual([200, 409, 409]);
     expect(changes()).toHaveLength(1);
     expect(await db.select().from(customerActionLog)).toHaveLength(1);
   });
