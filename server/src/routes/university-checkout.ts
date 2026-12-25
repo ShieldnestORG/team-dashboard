@@ -64,7 +64,7 @@ import {
   PLAN_MONTHLY,
   type UniversityPlanKey,
 } from "../services/university-founding.js";
-import { emailHasUniversityAccess } from "../services/university-access.js";
+import { emailHasLiveUniversityMembership } from "../services/university-access.js";
 import { customerPortalService } from "../services/customer-portal.js";
 import { logger } from "../middleware/logger.js";
 
@@ -569,7 +569,7 @@ export function universityCheckoutRoutes(db: Db): Router {
       // address itself. Checked last, so every earlier answer (price_changed,
       // 503) is the same for members and non-members.
       try {
-        if (await emailHasUniversityAccess(db, email)) {
+        if (await emailHasLiveUniversityMembership(db, email)) {
           mailSignInLink(email);
           res.json({ status: "check_email", message: "Check your email to continue." });
           return;

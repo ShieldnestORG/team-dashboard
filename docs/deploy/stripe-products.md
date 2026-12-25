@@ -130,8 +130,9 @@ member entity is real, while login reuses the shared magic-link
   Body: `{ email: string, displayName?: string, returnUrl?: string }`.
   `returnUrl` is used only when it is an `https` URL on `coherencedaddy.com` or a
   subdomain; any other value is ignored and the defaults above apply.
-  An email that already has an `active` or `past_due` membership creates no
-  Stripe session and gets `200`
+  An email that already has an `active` or `past_due` membership, also one whose
+  member area is closed for a missing payment, creates no Stripe session and gets
+  `200`
   `{ "status": "check_email", "message": "Check your email to continue." }`; a
   portal sign-in link (`portal_magic_link`) is mailed to that address, at most
   once per 15 minutes. A new buyer gets `200 { url, sessionId }`. The two bodies
@@ -155,7 +156,12 @@ member entity is real, while login reuses the shared magic-link
     `active|trialing → active`, `past_due|unpaid → past_due`,
     `canceled|incomplete_expired → cancelled`. University has **no paused
     member state**, so Stripe `paused` is a deliberate no-op. A `pending` row
-    can only be cancelled by this event, never activated or marked `past_due`.
+    can only be cancelled by this event, never activated or marked `past_due`,
+    and a `cancelled` row stays cancelled. The first `past_due` stamps
+    `university_members.past_due_since` and sends the first reminder; the member
+    area closes 14 days later (see
+    [customer-portal.md](../products/customer-portal.md), "University membership
+    access"). Whatever Stripe is set to do after its last retry, that date holds.
   - `customer.subscription.deleted` → set `status='cancelled'` on that
     subscription row (rows preserved for history). Here and on a `canceled`
     update, the member is cancelled only when no other subscription of theirs is
@@ -164,10 +170,13 @@ member entity is real, while login reuses the shared magic-link
   `handleUniversitySubscriptionUpdated`, `handleUniversitySubscriptionDeleted`,
   `handleUniversityRefund`
   in `server/src/services/university-stripe-handler.ts`. All idempotent.
+- **Daily check:** `university:dunning-d3` asks Stripe
+  (`GET /subscriptions/{id}`) how every `past_due` subscription stands before it
+  sends reminders, so a lost or late message cannot keep a paying member out.
 - **Portal entitlement:** detected in `getAccountWithEntitlements`
   (`server/src/services/customer-portal.ts`) by the newest
-  `university_members` row matching the account email (or account_id) with
-  status IN ('active','past_due').
+  `university_members` row matching the account email (or account_id) that has
+  access (`server/src/services/university-access.ts`).
 
 ## Adding a new product
 

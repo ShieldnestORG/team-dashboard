@@ -2,8 +2,9 @@
 // Coherent Ones University — member API gate by membership status.
 //
 // The portal's University endpoints must follow the same rule as the page
-// entitlement: only an 'active' or 'past_due' membership has access. Billing
-// management must stay reachable for a cancelled member.
+// entitlement: only an 'active' or 'past_due' membership has access (how long a
+// 'past_due' one keeps it: university-payment-grace.test.ts). Billing management
+// must stay reachable for a cancelled member.
 //
 // Real embedded Postgres (the status filter is the thing under test, so a
 // stand-in db that ignores WHERE would prove nothing), real portal router,

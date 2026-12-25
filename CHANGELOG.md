@@ -7,6 +7,22 @@ until they ship to production.
 
 ## [Unreleased]
 
+### Coherent Education membership: failed payment, refund, pause, note titles (2026-12-25, #245 #246 #247 #248)
+
+- **Failed payment (#248).** When a renewal payment fails, the member area stays open for 14 days from the first failed
+  try, then closes until a payment goes through. Reminders on day 0, 3 and 7, each once per failed payment. Once a day,
+  before the reminders, the server asks Stripe how overdue subscriptions stand. Cancelling with an unpaid renewal ends
+  the subscription at once; with a paid-up card the member keeps the period they paid for, as before.
+- **Migration `0164_university_past_due_since.sql`** adds `university_members.past_due_since`. Members already overdue
+  get the moment of the deploy as their date. The previous image runs with the column in place (it ignores it).
+- **Refund (#247).** A full refund of the newest payment ends the membership and takes back the referral credit that
+  payment earned. A full refund of an older payment takes back only its credit; a part refund changes nothing. Needs
+  `charge.refunded` on the University webhook endpoint and a key that may read invoices and invoice payments.
+- **Pause (#246).** One free month, at most once in twelve months, with the membership open. A refusal says why.
+- **Note titles (#245).** The title of a lesson note comes from its first words, worked out on our own server when the
+  note is read. `UNIVERSITY_OLLAMA_API_KEY` is no longer read for notes.
+- Member site: app-coherencedaddy-portal #50 (billing page while the area is closed), deployed after this server.
+
 ### Watchtower "did not answer" and Coherence Daddy follow-ups (2026-12-13, stacks on #234)
 
 - Watchtower run API: `GET /api/watchtower/runs/:id` gives each result `answered` (false = the engine did not answer

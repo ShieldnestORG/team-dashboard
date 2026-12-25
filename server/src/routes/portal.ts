@@ -49,6 +49,7 @@ import { voiceBudgetService } from "../services/voice-budget.js";
 import { coherenceService } from "../services/coherence.js";
 import { createCheckoutSession } from "../services/stripe-checkout.js";
 import {
+  handleUniversitySubscriptionDeleted,
   VOICE_ADDON_TIERS,
   type VoiceAddonTier,
 } from "../services/university-stripe-handler.js";
@@ -804,15 +805,21 @@ export function portalRoutes(db: Db): Router {
 
   // Shared gate: resolve the session, then require University membership.
   // Returns the accountId on success, or null after writing the response.
+  // `evenIfUnpaid` also lets in a member whose access is closed for a missing
+  // payment: they must always be able to end the membership.
   async function requireUniversityMember(
     req: Request,
     res: Response,
+    { evenIfUnpaid = false } = {},
   ): Promise<string | null> {
     const accountId = requireSession(req, res);
     if (!accountId) return null;
     let isMember: boolean;
     try {
-      isMember = await svc.isUniversityAccount(accountId);
+      isMember =
+        (await svc.isUniversityAccount(accountId))
+        || (evenIfUnpaid
+          && (await svc.getUniversityPaymentHold(accountId)) !== null);
     } catch (err) {
       logger.error(
         { err, accountId },
@@ -3504,22 +3511,24 @@ export function portalRoutes(db: Db): Router {
   // Portal hand-off — separate surface, unchanged.
 
   // Shared prelude: gate (non-impersonating + member), require Stripe to be
-  // configured, then resolve the member's University subscription id. Returns
-  // { accountId, subId } on success, or null after writing the response.
+  // configured, then resolve the member's University subscription ids. Returns
+  // { accountId, subIds, subId } (subId = the first) on success, or null after
+  // writing the response.
   async function resolveUniversitySubscription(
     req: Request,
     res: Response,
-  ): Promise<{ accountId: string; subId: string } | null> {
+    gate?: { evenIfUnpaid: boolean },
+  ): Promise<{ accountId: string; subIds: string[]; subId: string } | null> {
     if (!requireNonImpersonating(req, res)) return null;
-    const accountId = await requireUniversityMember(req, res);
+    const accountId = await requireUniversityMember(req, res, gate);
     if (!accountId) return null;
     if (!stripeConfigured()) {
       res.status(503).json({ error: "Stripe not configured" });
       return null;
     }
-    let subId: string | null;
+    let subIds: string[];
     try {
-      subId = await svc.getUniversityStripeSubscriptionId(accountId);
+      subIds = await svc.getUniversityStripeSubscriptionIds(accountId);
     } catch (err) {
       logger.error(
         { err, accountId },
@@ -3528,6 +3537,7 @@ export function portalRoutes(db: Db): Router {
       res.status(500).json({ error: "Failed to load subscription" });
       return null;
     }
+    const subId = subIds[0];
     if (!subId) {
       res.status(400).json({
         error:
@@ -3535,32 +3545,66 @@ export function portalRoutes(db: Db): Router {
       });
       return null;
     }
-    return { accountId, subId };
+    return { accountId, subIds, subId };
   }
 
   // POST /university/cancel { reason? }
   //   → Stripe cancel_at_period_end=true (member keeps access through the paid
   //     period), persist the optional churn reason, return the access-until ISO.
+  //     When the last payment failed there is no paid period: it ends at once
+  //     (status "canceled"), and with it Stripe's retries on the card.
+  //     Covers every subscription that is still billed, so that "cancelled" is
+  //     true for a member who has two.
   router.post("/university/cancel", async (req: Request, res: Response) => {
-    const resolved = await resolveUniversitySubscription(req, res);
+    const resolved = await resolveUniversitySubscription(req, res, {
+      evenIfUnpaid: true,
+    });
     if (!resolved) return;
-    const { accountId, subId } = resolved;
+    const { accountId, subIds } = resolved;
 
     const body = (req.body ?? {}) as { reason?: unknown };
     const reason =
       typeof body.reason === "string" ? body.reason.trim().slice(0, 2_000) : "";
 
     try {
-      const sub = await stripeRequest<StripeSubscriptionPeriodLike>(
-        "POST",
-        `/subscriptions/${subId}`,
-        { cancel_at_period_end: true },
-        universityStripeKey(),
-      );
-      // Since Stripe 2025-03-31.basil the period sits on the items; reading
-      // only the old top-level field gave an Invalid Date that threw below and
-      // answered 500 for a cancel Stripe had already applied.
-      const accessUntil = subscriptionPeriod(sub).end;
+      let paid = false;
+      let accessUntil: Date | null = null;
+      for (const subId of subIds) {
+        const path = `/subscriptions/${subId}`;
+        const sub = await stripeRequest<
+          StripeSubscriptionPeriodLike & { status?: string }
+        >("GET", path, undefined, universityStripeKey());
+        const unpaid = sub.status === "past_due" || sub.status === "unpaid";
+        if (unpaid) {
+          await stripeRequest("DELETE", path, undefined, universityStripeKey());
+        }
+        if (unpaid || sub.status === "canceled") {
+          // Stripe's own message says the same in a moment. Not waiting for it
+          // keeps the next page the member opens right.
+          try {
+            await handleUniversitySubscriptionDeleted(db, { id: subId, status: "canceled" });
+          } catch (err) {
+            logger.error(
+              { err, accountId, subId },
+              "portal/university/cancel: ended at Stripe, our rows wait for its message",
+            );
+          }
+          continue;
+        }
+        await stripeRequest(
+          "POST",
+          path,
+          { cancel_at_period_end: true },
+          universityStripeKey(),
+        );
+        paid = true;
+        // Since Stripe 2025-03-31.basil the period sits on the items; reading
+        // only the old top-level field gave an Invalid Date that threw below and
+        // answered 500 for a cancel Stripe had already applied.
+        const end = subscriptionPeriod(sub).end;
+        if (end && (!accessUntil || end > accessUntil)) accessUntil = end;
+      }
+      if (!paid) accessUntil = new Date();
       // Persist the reason AFTER Stripe confirms — we only log churn feedback
       // for cancels that actually took effect.
       try {
@@ -3574,7 +3618,7 @@ export function portalRoutes(db: Db): Router {
       }
       void svc.logAction(accountId, "university_cancel_requested", {});
       res.json({
-        status: "canceling",
+        status: paid ? "canceling" : "canceled",
         accessUntil: accessUntil ? accessUntil.toISOString() : null,
       });
     } catch (err) {

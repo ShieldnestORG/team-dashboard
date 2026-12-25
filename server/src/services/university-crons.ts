@@ -10,10 +10,11 @@
 //                                 Capped to once per 7 days per member.
 //   - university:reengage       — active members gone quiet: last activity was
 //                                 EXACTLY 7 / 14 / 30 UTC-days ago
-//   - university:dunning-d3     — past_due subs ~3 days in (past_due touch=2)
-//   - university:dunning-d7     — past_due subs ~7 days in (past_due touch=3 +
-//                                 the final payment_failed warning before Stripe
-//                                 auto-cancels)
+//   - university:dunning-d3     — checks overdue subs with Stripe, then members
+//                                 3+ days past_due (past_due touch=2)
+//   - university:dunning-d7     — members 7+ days past_due (past_due touch=3 +
+//                                 the final payment_failed warning; the member
+//                                 area closes a week later)
 //
 // Most jobs select on joined_at/status (and, for winback, the updated_at
 // timestamp the cancel handlers stamp) using a 1-DAY WINDOW so a daily cron hits
@@ -39,7 +40,6 @@ import {
   universitySessions,
   universitySessionRsvps,
   universityEmailLog,
-  universitySubscriptions,
 } from "@paperclipai/db";
 import { registerCronJob } from "./cron-registry.js";
 import {
@@ -54,6 +54,7 @@ import {
   firstNameFromDisplayName,
 } from "./university-email.js";
 import { JOIN_GRACE_AFTER_MINUTES } from "./university-sessions.js";
+import { refreshOverdueUniversitySubscriptions } from "./university-stripe-handler.js";
 import { logger } from "../middleware/logger.js";
 
 // A "rep day" comes back from the Postgres `date` column as 'YYYY-MM-DD'. The
@@ -891,54 +892,32 @@ export async function runUniversityReengage(
 // ---------------------------------------------------------------------------
 // Dunning — day-3 and day-7 past_due nudges.
 //
-// touch=1 fires event-driven in university-stripe-handler.ts on the past_due
-// transition (which stamps university_subscriptions.updated_at). These two
-// time-delayed crons complete the dunning ladder:
-//   - day 3 → touch=2 (second knock)
-//   - day 7 → touch=3 (final past_due nudge) PLUS the dedicated
-//             university_payment_failed_final warning, fired before Stripe's
-//             own auto-cancel (typically ~the end of the smart-retry window).
+// The ladder, counted from the first failed payment
+// (university_members.past_due_since):
+//   - day 0  → touch=1, sent by university-stripe-handler.ts on the first
+//              past_due message
+//   - day 3  → touch=2 (second knock)
+//   - day 7  → touch=3 (last past_due nudge) PLUS the dedicated
+//              university_payment_failed_final warning
+//   - day 14 → the member area closes (university-access.ts)
+// A payment that goes through ends the ladder: the member is no longer past_due.
 //
-// SELECTION — a THRESHOLD, not a 1-day window. We select subscriptions still in
-// status='past_due' whose updated_at is at least `dayMark` days old
-// (updated_at <= now - dayMark days). The old [now-(N+1)d, now-Nd) window was
-// broken: handleUniversitySubscriptionUpdated re-stamps updated_at on EVERY
-// Stripe smart-retry event, so a member could slide out of a 1-day window
-// between daily sweeps and silently never be nudged. With a threshold the
-// member stays selected every day until they leave past_due, and the email-log
-// dedup below (NOT the window) guarantees exactly-once per touch.
-//
-// A member who fixes their card transitions OUT of past_due (handler flips
-// status), so they drop out of the status filter and are never nudged again —
-// recovery cancels the ladder naturally.
-//
-// DEDUP — per-touch, log-backed, mirroring the streak/reengage siblings'
-// (email, kind) log dedup (and the (email, kind, sent_at) index built for it).
-// Each touch writes a distinct LOG-ONLY marker kind (university_past_due_d3 /
-// _d7) to university_email_log; before sending we skip any member who already
-// has that marker inside the horizon. The marker is log-only: the email SENT
-// stays kind=university_past_due (+ touch) so the existing storefront template
-// renders it — we introduce no new storefront kinds. (The log has no data-JSON
-// column, and analytics groups the log by `kind`, so distinct kinds — not a
-// data field — are what the existing query patterns support.)
-//
-// HORIZON — 30 days, mirroring reengage's belt-and-suspenders log lookback. An
-// episode that recovers and later re-lapses re-stamps updated_at; a marker from
-// a PRIOR episode older than 30d must NOT block the new episode's touch, so we
-// only count markers newer than now-30d. A past_due episode resolves (recovery
-// or Stripe auto-cancel) well within 30d, so within an episode each touch still
-// fires exactly once; a re-lapse INSIDE 30d suppresses a near-duplicate nudge —
-// erring toward fewer sends, consistent with reengage.
+// ONCE PER FAILURE. Selection is a threshold (at least `dayMark` days), not a
+// one-day window, so a missed run is made up for the next day. What stops a
+// repeat is a LOG-ONLY marker kind in university_email_log
+// (university_past_due_d3 / _d7) written since past_due_since: one failure gets
+// each touch once however long it stays unpaid, and a new failure starts over.
+// The email SENT stays kind=university_past_due (+ touch), so the storefront
+// template renders it.
 // ---------------------------------------------------------------------------
 
 /**
- * Shared past_due dunning runner. Selects past_due subscriptions whose
- * updated_at is at least `dayMark` days old and fires a university_past_due
- * email at the given touch level, deduped per-touch against university_email_log
- * (the `logMarker` kind, 30-day horizon). When `final` is set (day-7), ALSO
- * fires the university_payment_failed_final warning. Each send is logged (with
- * its messageId, for open/click joins) and independently non-fatal. Returns the
- * count of past_due nudges sent.
+ * Shared past_due dunning runner. Fires a university_past_due email at the given
+ * touch level to members whose payment has been missing for `dayMark` days and
+ * who did not get this touch (the `logMarker` kind) for this failure yet. When
+ * `final` is set (day-7), ALSO fires the university_payment_failed_final
+ * warning. Each send is logged (with its messageId, for open/click joins) and
+ * independently non-fatal. Returns the count of past_due nudges sent.
  */
 async function runUniversityDunning(
   db: Db,
@@ -952,49 +931,26 @@ async function runUniversityDunning(
   const { dayMark, touch, final, logMarker } = opts;
 
   const due = await db
-    .select({
-      id: universitySubscriptions.id,
-      email: universitySubscriptions.email,
-    })
-    .from(universitySubscriptions)
+    .select({ email: universityMembers.email })
+    .from(universityMembers)
     .where(
       and(
-        eq(universitySubscriptions.status, "past_due"),
+        eq(universityMembers.status, "past_due"),
         lte(
-          universitySubscriptions.updatedAt,
-          sql`now() - interval '${sql.raw(String(dayMark))} days'`,
+          universityMembers.pastDueSince,
+          sql`now() - make_interval(days => ${dayMark})`,
         ),
+        sql`NOT EXISTS (
+          SELECT 1 FROM ${universityEmailLog}
+          WHERE ${universityEmailLog.kind} = ${logMarker}
+            AND LOWER(${universityEmailLog.email}) = LOWER(${universityMembers.email})
+            AND ${universityEmailLog.sentAt} >= ${universityMembers.pastDueSince}
+        )`,
       ),
     );
 
-  // Per-touch, log-backed dedup: skip anyone already sent THIS touch inside the
-  // 30-day horizon (see header). Emails lowercased to match the log's stored
-  // form. Same shape as the reengage/streak dedup queries.
-  const emails = due
-    .map((s) => s.email?.toLowerCase())
-    .filter((e): e is string => !!e);
-
-  const alreadySent = new Set<string>();
-  if (emails.length > 0) {
-    const recent = await db
-      .select({ email: universityEmailLog.email })
-      .from(universityEmailLog)
-      .where(
-        and(
-          eq(universityEmailLog.kind, logMarker),
-          gte(universityEmailLog.sentAt, sql`now() - interval '30 days'`),
-          sql`LOWER(${universityEmailLog.email}) = ANY(ARRAY[${sql.join(emails.map((e) => sql`${e}`), sql`, `)}]::text[])`,
-        ),
-      );
-    for (const r of recent) alreadySent.add(r.email.toLowerCase());
-  }
-
   let sent = 0;
-  for (const s of due) {
-    if (!s.email) continue;
-    const email = s.email;
-    if (alreadySent.has(email.toLowerCase())) continue; // already sent this touch
-
+  for (const { email } of due) {
     try {
       const messageId = await sendCreditscoreEmail({
         kind: "university_past_due",
@@ -1016,8 +972,8 @@ async function runUniversityDunning(
     }
 
     if (final) {
-      // Last warning before Stripe auto-cancels. Transactional storefront-side
-      // (NOT suppressed) — a lapsing paying member must receive it.
+      // Last warning, a week before the member area closes. Transactional
+      // storefront-side (NOT suppressed) — a lapsing paying member must receive it.
       try {
         const finalMessageId = await sendCreditscoreEmail({
           kind: "university_payment_failed_final",
@@ -1048,8 +1004,12 @@ async function runUniversityDunning(
   return sent;
 }
 
-/** Day-3 past_due nudge (touch=2). */
+/**
+ * Day-3 past_due nudge (touch=2). First asks Stripe how every overdue
+ * subscription stands, so nobody who has paid is reminded or locked out.
+ */
 export async function runUniversityDunningD3(db: Db): Promise<number> {
+  await refreshOverdueUniversitySubscriptions(db);
   return runUniversityDunning(db, {
     dayMark: 3,
     touch: 2,
@@ -1058,7 +1018,7 @@ export async function runUniversityDunningD3(db: Db): Promise<number> {
   });
 }
 
-/** Day-7 past_due nudge (touch=3) + final pre-cancellation warning. */
+/** Day-7 past_due nudge (touch=3) + the final warning. */
 export async function runUniversityDunningD7(db: Db): Promise<number> {
   return runUniversityDunning(db, {
     dayMark: 7,
@@ -1111,10 +1071,9 @@ export function startUniversityCrons(db: Db): void {
   });
 
   // Dunning — day-3 (touch=2) and day-7 (touch=3 + final warning) past_due
-  // nudges. Daily sweep; selection is an updated_at THRESHOLD (>= dayMark days
-  // past_due) and idempotency is per-touch email-log dedup (NOT a 1-day window
-  // — smart-retry re-stamps updated_at). Slotted after the 14:xx lifecycle jobs
-  // (reengage is :45) to avoid collisions.
+  // nudges. Daily sweep; each touch goes out once per failed payment (see the
+  // dunning section above). Slotted after the 14:xx lifecycle jobs (reengage is
+  // :45) to avoid collisions. D3 comes first: it checks with Stripe for both.
   registerCronJob({
     jobName: "university:dunning-d3",
     schedule: "0 15 * * *", // daily 15:00 UTC
