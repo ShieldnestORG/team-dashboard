@@ -475,6 +475,28 @@ describeDb("university membership with a failed renewal (integration)", () => {
       expect((await row(m)).status).toBe("cancelled");
     });
 
+    it("starts the two weeks once the failing subscription is the only one left", async () => {
+      const m = await member("active");
+      const second = `${m.subId}_second`;
+      await db.insert(universitySubscriptions).values({
+        memberId: m.id,
+        email: m.email,
+        status: "active",
+        stripeSubscriptionId: second,
+      });
+      await subscriptionIs(m.subId, "past_due");
+      await subscriptionIs(second, "canceled");
+      stripe.mockResolvedValue({ status: "past_due" });
+
+      await runUniversityDunningD3(db);
+
+      expect(await row(m)).toMatchObject({
+        status: "past_due",
+        pastDueSince: expect.any(Date),
+      });
+      expect(mails()).toEqual(["university_past_due:1"]);
+    });
+
     it("changes nothing when Stripe cannot be asked, and the reminder still goes out", async () => {
       const m = await member("past_due", 3);
       stripe.mockRejectedValue(new Error("Stripe GET failed"));

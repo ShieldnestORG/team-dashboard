@@ -36,7 +36,7 @@
 //
 //   refreshOverdueUniversitySubscriptions(db)
 //     - Daily, from the day-3 reminder job: asks Stripe how each past_due
-//       subscription stands and passes any other answer to the handler above.
+//       subscription stands and passes the answer to the handler above.
 //       Note: unlike Watchtower, the University status CHECK is
 //       (pending|active|past_due|cancelled) — there is no 'paused' member
 //       state, so a Stripe `paused` is a deliberate no-op here.
@@ -851,9 +851,9 @@ export async function refreshOverdueUniversitySubscriptions(db: Db): Promise<voi
         undefined,
         universityStripeKey(),
       );
-      if (mapStripeStatus(status) !== "past_due") {
-        await handleUniversitySubscriptionUpdated(db, { id, status });
-      }
+      // Also when it is still past_due: a member whose other, paid subscription
+      // has ended since then gets their two weeks from here on.
+      await handleUniversitySubscriptionUpdated(db, { id, status });
     } catch (err) {
       logger.error(
         { err, stripeSubscriptionId: id },
