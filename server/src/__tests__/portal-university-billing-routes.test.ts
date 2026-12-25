@@ -192,14 +192,12 @@ describe("portal university billing save-flow routes", () => {
       accessUntil: new Date(PERIOD_END_UNIX * 1000).toISOString(),
     });
 
-    // Stripe called once: POST /subscriptions/<id> with cancel_at_period_end
-    // and the SEPARATE University (Starwise) key.
-    expect(mockStripeRequest).toHaveBeenCalledTimes(1);
-    const [method, path, body, key] = mockStripeRequest.mock.calls[0];
-    expect(method).toBe("POST");
-    expect(path).toBe(`/subscriptions/${SUB_ID}`);
-    expect(body).toEqual({ cancel_at_period_end: true });
-    expect(key).toBe("rk_test_university");
+    // Stripe is asked how the subscription stands, then told to end it with the
+    // paid period. Both with the SEPARATE University (Starwise) key.
+    expect(mockStripeRequest.mock.calls).toEqual([
+      ["GET", `/subscriptions/${SUB_ID}`, undefined, "rk_test_university"],
+      ["POST", `/subscriptions/${SUB_ID}`, { cancel_at_period_end: true }, "rk_test_university"],
+    ]);
 
     // Reason persisted, attributed to the account + email.
     expect(state.cancelFeedback).toHaveLength(1);

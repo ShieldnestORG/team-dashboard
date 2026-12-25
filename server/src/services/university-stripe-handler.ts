@@ -638,8 +638,8 @@ export async function activatePendingUniversityMembership(
 
 // A cancel/delete touches its own subscription row. The member loses access
 // only when NO subscription of theirs is still active or past_due, so ending a
-// second or never-paid one cannot revoke a paying member. Returns true when the
-// member was cancelled.
+// second or never-paid one cannot revoke a paying member. Returns true when this
+// call cancelled the member, so the goodbye mail goes out once.
 async function cancelMemberIfNothingLive(
   db: Db,
   row: { memberId: string | null; email: string | null },
@@ -654,6 +654,7 @@ async function cancelMemberIfNothingLive(
         row.memberId
           ? eq(universityMembers.id, row.memberId)
           : sql`LOWER(${universityMembers.email}) = ${row.email!.toLowerCase()}`,
+        ne(universityMembers.status, "cancelled"),
         sql`NOT EXISTS (
           SELECT 1 FROM ${universitySubscriptions}
           WHERE ${universitySubscriptions.status} IN ('active', 'past_due')

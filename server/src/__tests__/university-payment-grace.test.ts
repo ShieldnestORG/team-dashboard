@@ -152,6 +152,22 @@ describeDb("university membership with a failed renewal (integration)", () => {
   }
   type Member = Awaited<ReturnType<typeof member>>;
 
+  /** A newer subscription of the same person, with its own Stripe customer. */
+  const secondSubscription = async (
+    m: Member,
+    status: "active" | "past_due" | "cancelled",
+  ) => {
+    const subId = `${m.subId}_second`;
+    await db.insert(universitySubscriptions).values({
+      memberId: m.id,
+      email: m.email,
+      status,
+      stripeCustomerId: `${m.customerId}_second`,
+      stripeSubscriptionId: subId,
+    });
+    return subId;
+  };
+
   const row = async (m: Member) =>
     (await db.select().from(universityMembers).where(eq(universityMembers.id, m.id)))[0]!;
   const setFailedDaysAgo = (m: Member, days: number) =>
@@ -174,6 +190,8 @@ describeDb("university membership with a failed renewal (integration)", () => {
     dispatchUniversityEvent(db, { id: `evt_${type}`, type, data: { object } });
   const subscriptionIs = (subId: string, status: string) =>
     message("customer.subscription.updated", { id: subId, status });
+
+  const stripeCalls = () => stripe.mock.calls.map(([method, path]) => `${method} ${path}`);
 
   const mails = () =>
     mail.mock.calls.map(([m]) =>
@@ -258,14 +276,10 @@ describeDb("university membership with a failed renewal (integration)", () => {
       "cancelling %i days after the failure ends it now and stops the retries",
       async (days) => {
         const m = await member("past_due", days);
-        stripe.mockImplementation(async (method) =>
-          method === "POST"
-            ? {
-                status: "past_due",
-                items: { data: [{ current_period_end: 1_900_000_000 }] },
-              }
-            : {},
-        );
+        stripe.mockResolvedValue({
+          status: "past_due",
+          items: { data: [{ current_period_end: 1_900_000_000 }] },
+        });
 
         const res = await post(m, "/university/cancel", { reason: "too_expensive" });
 
@@ -282,6 +296,77 @@ describeDb("university membership with a failed renewal (integration)", () => {
       },
     );
 
+    it("cancelling closes our side at once, and says goodbye once", async () => {
+      const m = await member("past_due", 15);
+      stripe.mockResolvedValue({ status: "past_due" });
+
+      await post(m, "/university/cancel");
+
+      expect((await get(m, "/me")).body.entitlements).toMatchObject({
+        university: null,
+        universityPaymentHold: null,
+      });
+      await message("customer.subscription.deleted", { id: m.subId, status: "canceled" });
+      expect((await row(m)).status).toBe("cancelled");
+      expect(mails()).toEqual(["university_canceled"]);
+    });
+
+    it("the card page and cancelling use the unpaid subscription, not a newer one that ended", async () => {
+      const m = await member("past_due", 15);
+      await secondSubscription(m, "cancelled");
+      stripe.mockResolvedValue({ status: "past_due", url: "https://billing.stripe.test/p" });
+
+      await post(m, "/stripe-portal");
+      expect(stripe).toHaveBeenLastCalledWith(
+        "POST",
+        "/billing_portal/sessions",
+        expect.objectContaining({ customer: m.customerId }),
+        "rk_test_university",
+      );
+
+      stripe.mockClear();
+      expect((await post(m, "/university/cancel")).body.status).toBe("canceled");
+      expect(stripeCalls()).toEqual([
+        `GET /subscriptions/${m.subId}`,
+        `DELETE /subscriptions/${m.subId}`,
+      ]);
+    });
+
+    it("cancelling ends both subscriptions of a member who has two", async () => {
+      const m = await member("active");
+      const failing = await secondSubscription(m, "past_due");
+      stripe.mockImplementation(async (_method, path) => ({
+        status: path.endsWith(failing) ? "past_due" : "active",
+        items: { data: [{ current_period_end: 1_900_000_000 }] },
+      }));
+
+      const res = await post(m, "/university/cancel");
+
+      expect(res.body).toEqual({
+        status: "canceling",
+        accessUntil: new Date(1_900_000_000 * 1000).toISOString(),
+      });
+      expect(stripeCalls()).toEqual([
+        `GET /subscriptions/${failing}`,
+        `DELETE /subscriptions/${failing}`,
+        `GET /subscriptions/${m.subId}`,
+        `POST /subscriptions/${m.subId}`,
+      ]);
+      // The other one is paid for, so the member stays until its end.
+      expect((await row(m)).status).toBe("active");
+      expect(mails()).toEqual([]);
+    });
+
+    it("cancelling a membership Stripe has already ended just closes it", async () => {
+      const m = await member("past_due", 15);
+      stripe.mockResolvedValue({ status: "canceled" });
+
+      expect((await post(m, "/university/cancel")).body.status).toBe("canceled");
+
+      expect(stripeCalls()).toEqual([`GET /subscriptions/${m.subId}`]);
+      expect((await row(m)).status).toBe("cancelled");
+    });
+
     it("cancelling with a paid-up card keeps the paid period", async () => {
       const m = await member("active");
       stripe.mockResolvedValue({
@@ -295,7 +380,11 @@ describeDb("university membership with a failed renewal (integration)", () => {
         status: "canceling",
         accessUntil: new Date(1_900_000_000 * 1000).toISOString(),
       });
-      expect(stripe.mock.calls.map(([method]) => method)).toEqual(["POST"]);
+      expect(stripeCalls()).toEqual([
+        `GET /subscriptions/${m.subId}`,
+        `POST /subscriptions/${m.subId}`,
+      ]);
+      expect((await row(m)).status).toBe("active");
     });
 
     it("but not pausing or reactivating, and nothing for a membership that ended", async () => {
@@ -379,12 +468,7 @@ describeDb("university membership with a failed renewal (integration)", () => {
 
     it("a second subscription that is paid keeps the member in", async () => {
       const m = await member("active");
-      await db.insert(universitySubscriptions).values({
-        memberId: m.id,
-        email: m.email,
-        status: "active",
-        stripeSubscriptionId: `${m.subId}_second`,
-      });
+      await secondSubscription(m, "active");
 
       await subscriptionIs(m.subId, "past_due");
 
@@ -477,13 +561,7 @@ describeDb("university membership with a failed renewal (integration)", () => {
 
     it("starts the two weeks once the failing subscription is the only one left", async () => {
       const m = await member("active");
-      const second = `${m.subId}_second`;
-      await db.insert(universitySubscriptions).values({
-        memberId: m.id,
-        email: m.email,
-        status: "active",
-        stripeSubscriptionId: second,
-      });
+      const second = await secondSubscription(m, "active");
       await subscriptionIs(m.subId, "past_due");
       await subscriptionIs(second, "canceled");
       stripe.mockResolvedValue({ status: "past_due" });

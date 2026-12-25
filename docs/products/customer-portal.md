@@ -117,10 +117,12 @@ for the same email, and these stay reachable:
 
 - `POST /stripe-portal` is status-blind: anyone who ever had a membership, a
   cancelled member too, can reach their Stripe billing page.
-- `POST /university/cancel` answers a closed membership as well. When the last
-  payment failed it ends the subscription at once (`status: "canceled"`), which
-  also stops Stripe from trying the card again. Otherwise the member keeps the
-  period they paid for (`status: "canceling"`).
+- `POST /university/cancel` answers a closed membership as well. It asks Stripe
+  how the subscription stands. When the last payment failed it ends at once
+  (`status: "canceled"`): Stripe stops trying the card, and our own rows close
+  without waiting for Stripe's message. Otherwise the member keeps the period
+  they paid for (`status: "canceling"`). A member with two subscriptions that are
+  still billed gets both ended.
 
 `/university/pause` and `/university/reactivate` are ordinary member endpoints.
 All three answer 403 once a membership has ended.
