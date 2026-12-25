@@ -169,6 +169,7 @@ import { startRizzCommentMonitorCron } from "./services/rizz-comment-monitor-cro
 import { startRizzExtractorCron } from "./services/rizz-tiktok-extractor-cron.js";
 import { startCreditscoreFulfillmentCrons } from "./services/creditscore-fulfillment-crons.js";
 import { startUniversityCrons } from "./services/university-crons.js";
+import { startVoiceAddonReconcile } from "./services/voice-addon-reconcile.js";
 import { startAgentRunner, agentRunnerEnabled } from "./services/agent-runner/index.js";
 import { customerPortalService } from "./services/customer-portal.js";
 import { startOwnedSitesCrons } from "./services/hostinger-crons.js";
@@ -670,6 +671,7 @@ export async function createApp(
   }
   startCreditscoreFulfillmentCrons(db);
   startUniversityCrons(db);
+  startVoiceAddonReconcile(db);
   // Community helper agents (invisible AI members). OFF by default — only starts
   // when AGENTS_RUNNER_ENABLED=true (or AGENT_DAILY_TOKEN_BUDGET is set) AND an
   // ANTHROPIC_API_KEY is present. Inert otherwise; never crashes boot.
