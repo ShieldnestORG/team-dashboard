@@ -518,6 +518,22 @@ describeDb("university membership with a failed renewal (integration)", () => {
       expect(await runUniversityDunningD3(db)).toBe(1);
     });
 
+    it("are counted for each member alone", async () => {
+      const reminded = await member("past_due", 4);
+      await db.insert(universityEmailLog).values({
+        email: reminded.email,
+        kind: "university_past_due_d3",
+        sentAt: daysAgo(1),
+      });
+      const next = await member("past_due", 3);
+      const also = await member("past_due", 3);
+
+      expect(await runUniversityDunningD3(db)).toBe(2);
+      expect(mail.mock.calls.map(([sent]) => sent.to).sort()).toEqual(
+        [next.email, also.email].sort(),
+      );
+    });
+
     it("count from the first failure, not from Stripe's latest message", async () => {
       const m = await member("active");
       await subscriptionIs(m.subId, "past_due");
