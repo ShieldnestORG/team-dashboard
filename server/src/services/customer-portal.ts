@@ -620,6 +620,39 @@ export interface AccountWithEntitlements {
 // (NULL would break ON CONFLICT and silently duplicate).
 export const STANDALONE_LESSON_SLUG = "__standalone__";
 
+const NOTE_TITLE_MAX = 48;
+
+/**
+ * The title shown for a member note.
+ *
+ * A note written inside a lesson has no title field, so without this the notes
+ * page would show its technical slot name. The title is made from the first
+ * words of the note, on this server and on every read: lesson notes save
+ * themselves mid-sentence, so a stored title would go stale. A free-form note
+ * has a title box of its own; filling that in would overwrite the member.
+ */
+export function noteTitle(note: {
+  lessonSlug: string;
+  title: string | null;
+  body: string;
+}): string | null {
+  if (note.title || note.lessonSlug === STANDALONE_LESSON_SLUG) {
+    return note.title;
+  }
+  const firstLine = note.body
+    .trim()
+    .split("\n", 1)[0]
+    .trim()
+    .replace(/\s+/g, " ");
+  // By code point, not by code unit, so the cut never leaves half a character.
+  const chars = [...firstLine];
+  if (chars.length <= NOTE_TITLE_MAX) return firstLine || null;
+
+  const lastSpace = chars.lastIndexOf(" ", NOTE_TITLE_MAX);
+  const end = lastSpace > 0 ? lastSpace : NOTE_TITLE_MAX;
+  return `${chars.slice(0, end).join("")}…`;
+}
+
 export function customerPortalService(db: Db) {
   async function logAction(
     accountId: string | null,
@@ -1591,7 +1624,7 @@ export function customerPortalService(db: Db) {
     if (!noteKey) throw new Error("noteKey required");
     const body = args.body;
     // Only a caller-supplied, non-empty title participates. When omitted we
-    // neither insert nor overwrite the title (enrichment / a prior title win).
+    // neither insert nor overwrite the title (a prior title wins).
     const title =
       typeof args.title === "string" && args.title.trim()
         ? args.title.trim()
@@ -1697,56 +1730,6 @@ export function customerPortalService(db: Db) {
 
     await db
       .delete(universityNotes)
-      .where(
-        and(
-          or(
-            sql`LOWER(${universityNotes.email}) = ${identity.email}`,
-            eq(universityNotes.accountId, identity.accountId),
-          ),
-          eq(universityNotes.lessonSlug, lessonSlug),
-          eq(universityNotes.noteKey, noteKey),
-        ),
-      );
-  }
-
-  /**
-   * Apply AI enrichment (tags + optional title) to a member's note. Scoped to
-   * the durable identity (email OR account_id) + lesson + note_key so a member
-   * can only enrich their own notes. `tags` (when provided) is always written;
-   * `title` is filled ONLY when the current row's title IS NULL — a user-set
-   * title is never overwritten (COALESCE keeps the existing value). Used by the
-   * fire-and-forget enrichment path; a no-op when neither field is provided or
-   * the identity can't be resolved.
-   */
-  async function setNoteEnrichment(args: {
-    accountId: string;
-    lessonSlug: string;
-    noteKey: string;
-    title?: string;
-    tags?: string[];
-  }): Promise<void> {
-    const identity = await resolveProgressIdentity(args.accountId);
-    if (!identity) return;
-    const lessonSlug = args.lessonSlug.trim();
-    const noteKey = args.noteKey.trim();
-    if (!lessonSlug || !noteKey) return;
-
-    const hasTags = Array.isArray(args.tags);
-    const newTitle =
-      typeof args.title === "string" && args.title.trim()
-        ? args.title.trim()
-        : undefined;
-    if (!hasTags && newTitle === undefined) return;
-
-    await db
-      .update(universityNotes)
-      .set({
-        ...(hasTags ? { tags: args.tags } : {}),
-        // Only fill title when it is still NULL — never clobber a user title.
-        ...(newTitle !== undefined
-          ? { title: sql`COALESCE(${universityNotes.title}, ${newTitle})` }
-          : {}),
-      })
       .where(
         and(
           or(
@@ -4018,7 +4001,6 @@ export function customerPortalService(db: Db) {
     upsertNote,
     getNotes,
     deleteNote,
-    setNoteEnrichment,
     setNoteEmbedding,
     getRelatedNotes,
     getCommunityFeed,
