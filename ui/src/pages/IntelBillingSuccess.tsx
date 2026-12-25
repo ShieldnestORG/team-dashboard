@@ -1,10 +1,15 @@
 import { useState } from "react";
+import { useSearchParams } from "@/lib/router";
 import { intelBillingApi, type IntelUsageSummary } from "../api/intel-billing";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
 export function IntelBillingSuccess() {
+  // Stripe adds session_id on the way back from checkout. It proves no payment,
+  // so neither heading claims one.
+  const [searchParams] = useSearchParams();
+  const fromCheckout = searchParams.has("session_id");
   const [rawKey, setRawKey] = useState("");
   const [summary, setSummary] = useState<IntelUsageSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -26,9 +31,11 @@ export function IntelBillingSuccess() {
   return (
     <div className="mx-auto max-w-2xl p-8">
       <header className="mb-6">
-        <h1 className="text-3xl font-bold">Subscription confirmed</h1>
+        <h1 className="text-3xl font-bold">{fromCheckout ? "Thank you" : "Check your usage"}</h1>
         <p className="mt-2 text-muted-foreground">
-          Your API key has been sent to your email. Save it — it will only be shown once.
+          {fromCheckout
+            ? "Once your payment is confirmed we email your API key to the address you used. If it does not arrive, write to hello@coherencedaddy.com."
+            : "Paste your API key to see your plan and usage. We cannot show or resend a lost key; write to hello@coherencedaddy.com."}
         </p>
       </header>
 

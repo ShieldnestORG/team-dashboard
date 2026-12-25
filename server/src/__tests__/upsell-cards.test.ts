@@ -180,3 +180,30 @@ describe("selectUpsellCards", () => {
     expect(cards.find((c) => c.product === "intel-api")).toBeUndefined();
   });
 });
+
+// The storefront has no /tools/* or /bundles/<tier> page: those links 404'd.
+describe("upsell card destinations are pages that exist", () => {
+  const destinations = (user: Partial<UpsellUserSignal>) =>
+    Object.fromEntries(
+      selectUpsellCards(makeUser(user), "dashboard").map((c) => {
+        const u = new URL(c.cta_href);
+        return [c.id, u.origin + u.pathname];
+      }),
+    );
+
+  it("CreditScore and Intel API cards", () => {
+    const got = destinations({ hasWatchtower: true, tenureDays: 10 });
+    expect(got["creditscore-upsell-v1"]).toBe("https://coherencedaddy.com/creditscore-home");
+    expect(got["intel-api-pro-v1"]).toBe("https://api.coherencedaddy.com/intel/pricing");
+  });
+
+  it("AEO Growth card", () => {
+    const got = destinations({ hasWatchtower: true, hasCreditscore: true, tenureDays: 20 });
+    expect(got["aeo-growth-bundle-v1"]).toBe("https://api.coherencedaddy.com/bundles");
+  });
+
+  it("AEO Scale card", () => {
+    const got = destinations({ hasAeoGrowthBundle: true, tenureDays: 45 });
+    expect(got["aeo-scale-bundle-v1"]).toBe("https://api.coherencedaddy.com/bundles");
+  });
+});

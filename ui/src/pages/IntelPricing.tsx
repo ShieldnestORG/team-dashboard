@@ -53,7 +53,7 @@ export function IntelPricing() {
           Real-time blockchain, AI, DeFi, and dev-tools intelligence. 500+ tracked projects, hourly price + news updates.
         </p>
         <p className="mt-1 text-sm text-muted-foreground">
-          Undercut CoinGecko Pro ($129) and Messari ($30). Directory placement bundled.
+          Undercut CoinGecko Pro ($129) and Messari ($30).
         </p>
       </header>
 
@@ -170,7 +170,7 @@ export function IntelPricing() {
         <p className="mt-1">
           Already subscribed?{" "}
           <a href="/billing/success" className="underline">
-            View your key
+            Check your usage
           </a>
         </p>
       </footer>

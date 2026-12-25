@@ -10,9 +10,9 @@
 // Assignments and docs/operations/cron-inventory.md § Product Fulfillment.
 // ---------------------------------------------------------------------------
 
-import { and, desc, eq, inArray, or } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, like, or } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { creditscoreReports, creditscoreSubscriptions } from "@paperclipai/db";
+import { alertEvents, creditscoreReports, creditscoreSubscriptions } from "@paperclipai/db";
 import { registerCronJob } from "./cron-registry.js";
 import {
   FIRST_REPORT_RETRY_AFTER_MS,
@@ -21,6 +21,7 @@ import {
   type CreditscoreServiceDeps,
 } from "./creditscore.js";
 import { sendCreditscoreEmail } from "./creditscore-email-callback.js";
+import { alertReportEmailNotConfirmed, safeErrorCode, sendProductAlert } from "./product-alerts.js";
 import { logger } from "../middleware/logger.js";
 
 // Tier cadence in milliseconds.
@@ -33,6 +34,31 @@ const CADENCE_MS: Record<string, number> = {
 // Score-drop threshold that triggers an alert email.
 const SCORE_DROP_ALERT_THRESHOLD = 10;
 
+// A scan that keeps failing stays due, so it is told once a day, not each cycle.
+// Read from alert_events so a restart does not reset it.
+async function alertScanFailed(db: Db, sub: { id: string; domain: string | null }, err: unknown): Promise<void> {
+  const [recent] = await db
+    .select({ id: alertEvents.id })
+    .from(alertEvents)
+    .where(
+      and(
+        eq(alertEvents.type, "creditscore_report_failed"),
+        like(alertEvents.body, `The scheduled scan failed %Subscription: ${sub.id}%`),
+        gt(alertEvents.createdAt, new Date(Date.now() - 24 * 60 * 60_000)),
+      ),
+    )
+    .limit(1)
+    // An unreadable history must not silence the alert or stop the other scans.
+    .catch(() => []);
+  if (recent) return;
+  sendProductAlert(
+    "creditscore_report_failed",
+    `scan:${sub.id}`,
+    `Site Score scheduled scan failed: ${sub.domain}`,
+    `The scheduled scan failed (${safeErrorCode(err)}; see server logs).\n\nSubscription: ${sub.id}\nDomain: ${sub.domain}`,
+  );
+}
+
 async function runScheduledScans(db: Db, deps?: CreditscoreServiceDeps): Promise<void> {
   const svc = creditscoreService(db, deps);
   const now = Date.now();
@@ -40,6 +66,9 @@ async function runScheduledScans(db: Db, deps?: CreditscoreServiceDeps): Promise
   // A stored report is not a delivered one: send any first report still owed.
   await svc.retryFirstReports().catch((err) => {
     logger.error({ err }, "creditscore:scan — first-report retry failed");
+  });
+  await svc.alertStuckOneTimeReports().catch((err) => {
+    logger.error({ err }, "creditscore:scan — stuck one-time report check failed");
   });
 
   const dueSubs = await db
@@ -125,7 +154,7 @@ async function runScheduledScans(db: Db, deps?: CreditscoreServiceDeps): Promise
           typeof previousScore === "number" &&
           result.score <= previousScore - SCORE_DROP_ALERT_THRESHOLD
         ) {
-          void sendCreditscoreEmail({
+          const id = await sendCreditscoreEmail({
             kind: "score_drop_alert",
             to: sub.email,
             data: {
@@ -136,9 +165,11 @@ async function runScheduledScans(db: Db, deps?: CreditscoreServiceDeps): Promise
               topIssues: result.recommendations.slice(0, 3).map((r) => r.title),
             },
           });
+          if (!id) alertReportEmailNotConfirmed("score_drop_alert", sub);
         } else {
-          void sendCreditscoreEmail({
-            kind: sub.tier === "pro" ? "weekly_report" : "monthly_report",
+          const kind = sub.tier === "pro" ? "weekly_report" : "monthly_report";
+          const id = await sendCreditscoreEmail({
+            kind,
             to: sub.email,
             data: {
               url: result.url,
@@ -149,6 +180,7 @@ async function runScheduledScans(db: Db, deps?: CreditscoreServiceDeps): Promise
               previousScore,
             },
           });
+          if (!id) alertReportEmailNotConfirmed(kind, sub);
         }
       }
     } catch (err) {
@@ -156,6 +188,7 @@ async function runScheduledScans(db: Db, deps?: CreditscoreServiceDeps): Promise
         { err, subId: sub.id, domain: sub.domain },
         "creditscore:scan — generateReport failed for subscription",
       );
+      await alertScanFailed(db, sub, err);
     }
   }
 
@@ -176,9 +209,13 @@ export function startCreditscoreCrons(db: Db): void {
   // A restart is what loses a first email, so also look once after boot, late
   // enough that a report stored just before the restart is old enough to retry.
   setTimeout(() => {
-    void creditscoreService(db)
+    const svc = creditscoreService(db);
+    void svc
       .retryFirstReports()
       .catch((err) => logger.error({ err }, "creditscore: first-report retry after boot failed"));
+    void svc
+      .alertStuckOneTimeReports()
+      .catch((err) => logger.error({ err }, "creditscore: stuck one-time report check after boot failed"));
   }, FIRST_REPORT_RETRY_AFTER_MS + 60_000).unref();
 }
 

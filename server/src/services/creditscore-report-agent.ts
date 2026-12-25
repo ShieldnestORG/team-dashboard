@@ -16,6 +16,7 @@ import type { Db } from "@paperclipai/db";
 import { creditscoreReports, creditscoreSubscriptions } from "@paperclipai/db";
 import { registerCronJob } from "./cron-registry.js";
 import { sendCreditscoreEmail } from "./creditscore-email-callback.js";
+import { alertReportEmailNotConfirmed } from "./product-alerts.js";
 import { logger } from "../middleware/logger.js";
 
 interface RecommendationShape {
@@ -96,7 +97,7 @@ async function runFixPriorityDigest(db: Db): Promise<void> {
       continue;
     }
 
-    void sendCreditscoreEmail({
+    const id = await sendCreditscoreEmail({
       kind: "fix_priority_monthly",
       to: sub.email,
       data: {
@@ -109,6 +110,10 @@ async function runFixPriorityDigest(db: Db): Promise<void> {
       messageId: `fix-priority-${sub.id}-${new Date().toISOString().slice(0, 7)}`,
     });
 
+    if (!id) {
+      alertReportEmailNotConfirmed("fix_priority_monthly", sub);
+      continue;
+    }
     sent += 1;
   }
 

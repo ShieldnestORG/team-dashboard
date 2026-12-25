@@ -12,14 +12,17 @@ import {
 const mocks = vi.hoisted(() => ({
   answer: "Acme is great.",
   sendAlert: vi.fn(async () => {}),
+  engines: [] as unknown[],
 }));
 
 vi.mock("../services/alerting.js", () => ({ sendAlert: mocks.sendAlert }));
-vi.mock("../services/watchtower-engines/index.js", () => ({
-  ALL_ENGINES: [
-    { id: "claude", enabled: () => true, query: async () => ({ ok: true, text: mocks.answer, latencyMs: 1 }) },
-  ],
-}));
+vi.mock("../services/watchtower-engines/index.js", () => ({ ALL_ENGINES: mocks.engines }));
+
+const engine = (id: string, on = true) => ({
+  id,
+  enabled: () => on,
+  query: async () => ({ ok: true, text: mocks.answer, latencyMs: 1 }),
+});
 
 // eslint-disable-next-line import/first
 import { runWeeklyWatchtowerJobs } from "../services/watchtower-cron.js";
@@ -40,6 +43,7 @@ afterAll(async () => {
 beforeEach(async () => {
   vi.clearAllMocks();
   mocks.answer = "Acme is great.";
+  mocks.engines.splice(0, mocks.engines.length, engine("claude"));
   process.env.WATCHTOWER_CALLBACK_KEY = "test-wt-key";
   process.env.WATCHTOWER_EMAIL_CALLBACK_URL = "https://storefront.test/api/email/watchtower";
   fetchMock = vi.fn(async () => new Response("{}", { status: 200 }));
@@ -114,6 +118,34 @@ describe("the owner hears about a digest that did not arrive (WT-2)", () => {
     const summary = await runWeeklyWatchtowerJobs(testDb.db);
     expect(summary.skippedNoRecipient).toBe(1);
     expect(alerts()).toHaveLength(1);
+  });
+});
+
+describe("the owner hears about an engine that was not asked", () => {
+  const skippedAlerts = () => alerts().filter(([type]) => type === "watchtower_engine_skipped");
+
+  it("raises one alert per cycle, naming it", async () => {
+    mocks.engines.push(engine("grok", false));
+    await subscriber();
+    await subscriber({ brandName: "Globex" });
+    await runWeeklyWatchtowerJobs(testDb.db);
+    expect(skippedAlerts()).toHaveLength(1);
+    const [, subject, body, opts] = skippedAlerts()[0]!;
+    expect(subject).toBe("Watchtower: 1 engine(s) not asked this week");
+    expect(body).toBe("No API key is set for: grok. Weekly digests for this cycle do not include them.");
+    expect(opts.cooldownKey).toBe("watchtower_engine_skipped:weekly");
+  });
+
+  it("stays quiet when every engine is enabled", async () => {
+    await subscriber();
+    await runWeeklyWatchtowerJobs(testDb.db);
+    expect(skippedAlerts()).toEqual([]);
+  });
+
+  it("stays quiet when there is nobody to run for", async () => {
+    mocks.engines.push(engine("grok", false));
+    await runWeeklyWatchtowerJobs(testDb.db);
+    expect(alerts()).toEqual([]);
   });
 });
 

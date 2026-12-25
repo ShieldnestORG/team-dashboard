@@ -6,10 +6,10 @@ import { useLocalServer } from "./helpers/supertest-server.js";
 // POST /api/watchtower/checkout (2026-12-13).
 //
 // Prompts travel to the webhook inside Stripe metadata (500-character cap per
-// value). The route used to cut the JSON at 490 characters; cut JSON does not
-// parse, and the webhook then created the subscription with ZERO prompts and
-// no error. The route now refuses the checkout with a plain 400 the signup
-// form already shows (`json.error`), so nobody pays for an empty watch list.
+// value), split over as many keys as they need. Cut JSON does not parse, and
+// the webhook would create the subscription with ZERO prompts, so a list over
+// the total limit is refused with a plain 400 the signup form already shows
+// (`json.error`), never cut.
 //
 // The storefront form (coherencedaddy-landing WatchtowerSignup.tsx) reads
 // `json.checkoutUrl`; the route answered `{ url }`. It now answers both.
@@ -74,28 +74,76 @@ describe("POST /api/watchtower/checkout prompt size", () => {
     delete process.env.WATCHTOWER_CANCEL_URL;
   });
 
-  it("refuses prompts too long to travel in checkout metadata, before any Stripe call", async () => {
-    const prompts = Array.from({ length: 12 }, (_, i) => `best project management tool for a small design agency ${i}`);
-    expect(JSON.stringify(prompts).length).toBeGreaterThan(490);
-    const res = await request(local.via(makeApp())).post("/api/watchtower/checkout").send(body(prompts));
-    expect(res.status).toBe(400);
-    expect(res.body.error).toMatch(/too long/i);
-    expect(res.body.error).toMatch(/after you subscribe/i);
-    expect(mocks.checkout).not.toHaveBeenCalled();
-  });
+  // What the webhook reads back: key, key_2, key_3 and so on, in order.
+  function joined(metadata: Record<string, string>, key: string) {
+    const parts = [metadata[key]];
+    for (let i = 2; metadata[`${key}_${i}`] !== undefined; i++) parts.push(metadata[`${key}_${i}`]);
+    return parts.join("");
+  }
 
-  it("accepts prompts whose JSON is exactly 490 characters and sends them whole", async () => {
-    const prompts = promptsWithJsonLength(490);
+  function expectValuesFit(metadata: Record<string, string>) {
+    for (const [key, value] of Object.entries(metadata)) {
+      expect(value.length, key).toBeLessThanOrEqual(490);
+    }
+  }
+
+  it("accepts 25 prompts and sends them whole across several metadata values", async () => {
+    const prompts = Array.from(
+      { length: 25 },
+      (_, i) => `best project tool for a small design agency ${i}`,
+    );
     const res = await request(local.via(makeApp())).post("/api/watchtower/checkout").send(body(prompts));
     expect(res.status).toBe(200);
-    expect(checkoutArgs().metadata.prompts).toBe(JSON.stringify(prompts));
+    const { metadata } = checkoutArgs();
+    expectValuesFit(metadata);
+    expect(metadata.prompts_2).toBeDefined();
+    expect(JSON.parse(joined(metadata, "prompts"))).toEqual(prompts);
   });
 
-  it("refuses prompts whose JSON is 491 characters", async () => {
+  it("sends a 1500-character brand description whole, and cuts anything longer at 1500", async () => {
+    // Spaces and two-unit characters land on the chunk edges.
+    const groundTruth = "We sell tea \u{1F375} and cups. ".repeat(100).slice(0, 1499) + ".";
     const res = await request(local.via(makeApp()))
       .post("/api/watchtower/checkout")
-      .send(body(promptsWithJsonLength(491)));
+      .send({ ...body(["best tea shop"]), groundTruth: `${groundTruth} and more` });
+    expect(res.status).toBe(200);
+    const { metadata } = checkoutArgs();
+    expectValuesFit(metadata);
+    for (const [key, value] of Object.entries(metadata)) {
+      if (!key.startsWith("ground_truth")) continue;
+      expect(value, key).toBe(value.trim());
+      // A lone half of a surrogate pair cannot be form-encoded.
+      expect(() => encodeURIComponent(value), key).not.toThrow();
+    }
+    expect(joined(metadata, "ground_truth")).toBe(groundTruth);
+  });
+
+  it("does not leave half a character at the 1500 cut", async () => {
+    const groundTruth = "a".repeat(1499) + "\u{1F375}";
+    const res = await request(local.via(makeApp()))
+      .post("/api/watchtower/checkout")
+      .send({ ...body(["best tea shop"]), groundTruth });
+    expect(res.status).toBe(200);
+    expect(joined(checkoutArgs().metadata, "ground_truth")).toBe("a".repeat(1499));
+  });
+
+  it("accepts prompts whose JSON is exactly 4900 characters", async () => {
+    const prompts = promptsWithJsonLength(4900);
+    const res = await request(local.via(makeApp())).post("/api/watchtower/checkout").send(body(prompts));
+    expect(res.status).toBe(200);
+    const { metadata } = checkoutArgs();
+    expectValuesFit(metadata);
+    expect(joined(metadata, "prompts")).toBe(JSON.stringify(prompts));
+  });
+
+  it("refuses prompts whose JSON is 4901 characters, before any Stripe call", async () => {
+    const res = await request(local.via(makeApp()))
+      .post("/api/watchtower/checkout")
+      .send(body(promptsWithJsonLength(4901)));
     expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/too long/i);
+    expect(res.body.error).toMatch(/4900 characters/);
+    expect(res.body.error).toMatch(/after you subscribe/i);
     expect(mocks.checkout).not.toHaveBeenCalled();
   });
 

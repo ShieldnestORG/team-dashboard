@@ -74,6 +74,16 @@ directoryListingMentions
 - `directory-mentions-prism` — monthly, triggers Prism for Verified+ listings
 - `directory-review-sage` — monthly for Boosted, quarterly for Verified; triggers Sage AEO review
 
+*As built (noted 2026-12-25): the three jobs above do not exist under these names. Mentions are one job,
+`directory:mentions:generate` (`services/directory-crons.ts`, 09:00 on the 1st of each month); there is no
+review job.*
+
+**Failed mentions (2026-12-25).** When one or more pieces for an active listing fail to generate, the job
+sends the owner a `directory_fulfillment_failed` alert with the company name, listing id, tier, how many of
+the pieces failed, and each one's content type and short error code. One alert per listing per run (1h
+cooldown per listing). Nothing is queued to make up the missing pieces. Before this the failure was only
+logged.
+
 ---
 
 ## Public enroll, buyer contact and ownership check (2026-12-22)

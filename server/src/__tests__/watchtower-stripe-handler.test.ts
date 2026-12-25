@@ -266,6 +266,46 @@ describe("handleWatchtowerCheckout", () => {
     expect(insertedValues.prompts).toEqual([]);
   });
 
+  it("joins chunked prompts and ground truth before reading them", async () => {
+    const { db, calls } = makeDb([
+      { kind: "select", result: [] },
+      { kind: "insert", result: [{ id: "sub-row-4" }] },
+    ]);
+    const prompts = ["prompt one", "prompt two", "prompt three"];
+    const json = JSON.stringify(prompts);
+    await handleWatchtowerCheckout(db, {
+      ...baseSession,
+      metadata: {
+        ...baseSession.metadata,
+        prompts: json.slice(0, 10),
+        prompts_2: json.slice(10, 25),
+        prompts_3: json.slice(25),
+        ground_truth: "We sell te",
+        ground_truth_2: "a and cup",
+        ground_truth_3: "s.",
+      },
+    });
+    const insertedValues = (calls[1]!.payload as { values: Record<string, unknown> })
+      .values;
+    expect(insertedValues.prompts).toEqual(prompts);
+    expect(insertedValues.groundTruth).toBe("We sell tea and cups.");
+  });
+
+  it("reads a session from before chunking (one key each) the same way", async () => {
+    const { db, calls } = makeDb([
+      { kind: "select", result: [] },
+      { kind: "insert", result: [{ id: "sub-row-5" }] },
+    ]);
+    await handleWatchtowerCheckout(db, {
+      ...baseSession,
+      metadata: { ...baseSession.metadata, ground_truth: " We sell tea. " },
+    });
+    const insertedValues = (calls[1]!.payload as { values: Record<string, unknown> })
+      .values;
+    expect(insertedValues.prompts).toEqual(["prompt one", "prompt two"]);
+    expect(insertedValues.groundTruth).toBe("We sell tea.");
+  });
+
   it("does not call linker when email or stripe customer id is missing", async () => {
     const { db } = makeDb([
       { kind: "select", result: [] },

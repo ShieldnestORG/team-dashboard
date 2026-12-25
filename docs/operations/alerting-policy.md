@@ -21,6 +21,12 @@ failures + host egress alerts = multiple emails/day).
   `partner_fulfillment_failed`, `intel_key_email_failed`, `partner_metrics_report` (the monthly
   owner summary; it used `service_down` before and shared its cooldown with real outages).
   An alert body carries fixed words, an id and a short error class, never raw error text.
+- Also critical: `creditscore_sale`, `creditscore_fulfilment_failed`, `watchtower_run_failed` and, since
+  2026-12-25, `creditscore_report_failed` (a scheduled Site Score email not confirmed as sent, or a
+  scheduled scan that throws, the latter at most once per 24h per subscription) and
+  `watchtower_engine_skipped` (a weekly cycle with an engine that has no API key). All go through
+  `services/product-alerts.ts`. `directory_fulfillment_failed` (2026-12-25, sent by `directory-crons.ts`)
+  fires per listing when monthly content mentions fail to generate.
 - `customer_email_sent` (routine) replaces the owner BCC on customer mail that carries a key,
   token or private link: it records the template and recipient only. *(Until 2026-12-22 every
   transactional mail was BCC'd to `ALERT_EMAIL_TO`, secrets included.)*

@@ -66,7 +66,8 @@ export interface DetectionResult {
  * Returns { mentioned: false, sentiment: "unknown" } when responseText is
  * empty (engine error / skipped). Otherwise mentioned is true iff the
  * brand_name OR domain appears in the response (case-insensitive). When
- * mentioned, sentiment is computed against POSITIVE_TOKENS/NEGATIVE_TOKENS.
+ * mentioned, sentiment is computed against POSITIVE_TOKENS/NEGATIVE_TOKENS,
+ * reading only the sentences (or lines) that contain the matched brand/domain.
  */
 export function detectMention(
   responseText: string,
@@ -100,12 +101,19 @@ export function detectMention(
   const excerptEnd = Math.min(responseText.length, matchIdx + matchLen + 100);
   const excerpt = responseText.slice(excerptStart, excerptEnd).trim();
 
+  // Split on sentence ends followed by space, so a domain's dot stays whole.
+  const matched = lower.slice(matchIdx, matchIdx + matchLen);
+  const aboutBrand = lower
+    .split(/(?<=[.!?])\s+|\n+/)
+    .filter((s) => s.includes(matched))
+    .join(" ");
+
   // Sentiment: positive wins over negative if both fire (we'd rather
   // surface a "they recommend you" excerpt than the negative interpretation
   // — false-positive negatives are more damaging in v1).
   let sentiment: Sentiment = "neutral";
-  if (POSITIVE_TOKENS.some((t) => lower.includes(t))) sentiment = "positive";
-  else if (NEGATIVE_TOKENS.some((t) => lower.includes(t)))
+  if (POSITIVE_TOKENS.some((t) => aboutBrand.includes(t))) sentiment = "positive";
+  else if (NEGATIVE_TOKENS.some((t) => aboutBrand.includes(t)))
     sentiment = "negative";
 
   return { mentioned: true, sentiment, excerpt };

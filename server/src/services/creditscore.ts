@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, isNull, like, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, like, lt, notExists, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   alertEvents,
@@ -689,6 +689,56 @@ export function creditscoreService(db: Db, deps: CreditscoreServiceDeps = {}) {
     }
   }
 
+  // A one-time purchase has no scan cycle: if its first audit never finished
+  // (a restart), no report exists to retry, so the owner is told. No re-audit.
+  async function alertStuckOneTimeReports(): Promise<void> {
+    const stuck = await db
+      .select()
+      .from(creditscoreSubscriptions)
+      .where(
+        and(
+          eq(creditscoreSubscriptions.tier, "report"),
+          eq(creditscoreSubscriptions.status, "fulfilled"),
+          isNull(creditscoreSubscriptions.firstReportEmailedAt),
+          // A comped grant was not paid for.
+          isNull(creditscoreSubscriptions.compReason),
+          lt(creditscoreSubscriptions.updatedAt, new Date(Date.now() - FIRST_REPORT_RETRY_AFTER_MS)),
+          gt(creditscoreSubscriptions.updatedAt, new Date(Date.now() - FIRST_REPORT_RETRY_WINDOW_MS)),
+          // A degraded report was already alerted at checkout.
+          notExists(
+            db
+              .select({ id: creditscoreReports.id })
+              .from(creditscoreReports)
+              .where(
+                and(
+                  eq(creditscoreReports.subscriptionId, creditscoreSubscriptions.id),
+                  inArray(creditscoreReports.status, ["complete", "degraded"]),
+                ),
+              ),
+          ),
+        ),
+      );
+
+    for (const sub of stuck) {
+      // A refunded purchase is owed nothing. If Stripe cannot say, the owner is still told.
+      const refunded = await isRefunded(sub.stripePaymentIntentId).catch((err) => {
+        logger.warn({ err, subId: sub.id }, "creditscore: refund check for a stuck report failed");
+        return false;
+      });
+      if (refunded) continue;
+      await alertStillOwed(
+        {
+          tier: sub.tier,
+          domain: sub.domain,
+          email: sub.email,
+          sessionId: sub.stripeCheckoutSessionId ?? sub.id,
+          subscriptionId: sub.id,
+        },
+        "no report was made for this one-time purchase (the first audit did not finish); it is not retried",
+      );
+    }
+  }
+
   async function handleWebhook(rawBody: Buffer, signature: string | undefined) {
     const secret = process.env.STRIPE_WEBHOOK_SECRET_CREDITSCORE;
     if (!secret) {
@@ -942,6 +992,7 @@ export function creditscoreService(db: Db, deps: CreditscoreServiceDeps = {}) {
 
   return {
     retryFirstReports,
+    alertStuckOneTimeReports,
     deliverOwedReport,
     listPlans,
     getPlanBySlug,
