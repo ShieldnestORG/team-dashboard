@@ -1255,6 +1255,54 @@ export function customerPortalService(db: Db) {
   }
 
   /**
+   * Take the member's free month: one in twelve months, counted in
+   * customer_action_log (kind `university_paused`). Runs before Stripe is asked;
+   * releaseUniversityPause gives the month back when Stripe refuses. The lock on
+   * the account row makes two quick presses take turns, so only one can win.
+   */
+  async function claimUniversityPause(
+    accountId: string,
+    resumesAt: Date,
+  ): Promise<{ claimId: string } | { nextPauseAt: Date }> {
+    return db.transaction(async (tx) => {
+      await tx
+        .select({ id: customerAccounts.id })
+        .from(customerAccounts)
+        .where(eq(customerAccounts.id, accountId))
+        .for("update");
+      const [last] = await tx
+        .select({ at: customerActionLog.createdAt })
+        .from(customerActionLog)
+        .where(
+          and(
+            eq(customerActionLog.accountId, accountId),
+            eq(customerActionLog.kind, "university_paused"),
+          ),
+        )
+        .orderBy(desc(customerActionLog.createdAt))
+        .limit(1);
+      if (last) {
+        const nextPauseAt = new Date(last.at);
+        nextPauseAt.setUTCFullYear(nextPauseAt.getUTCFullYear() + 1);
+        if (nextPauseAt > new Date()) return { nextPauseAt };
+      }
+      const [claim] = await tx
+        .insert(customerActionLog)
+        .values({
+          accountId,
+          kind: "university_paused",
+          payload: { resumesAt: resumesAt.toISOString() },
+        })
+        .returning({ id: customerActionLog.id });
+      return { claimId: claim.id };
+    });
+  }
+
+  async function releaseUniversityPause(claimId: string): Promise<void> {
+    await db.delete(customerActionLog).where(eq(customerActionLog.id, claimId));
+  }
+
+  /**
    * Persist the optional free-text reason a member gives when they cancel from
    * the billing save-flow. Pure feedback log — append-only, never gates access.
    * Carries both the durable email identity and the resolved account_id so the
@@ -3984,6 +4032,8 @@ export function customerPortalService(db: Db) {
     getUniversityStripeCustomerId,
     getUniversityStripeSubscriptionId,
     recordCancelFeedback,
+    claimUniversityPause,
+    releaseUniversityPause,
     setStripeCustomerId,
     recordRep,
     recordCheckin,

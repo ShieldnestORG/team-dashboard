@@ -85,13 +85,12 @@ const TEAM_DASHBOARD_COMPANY_ID =
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const COOKIE_DOMAIN = ".coherencedaddy.com";
 
-// Add `n` whole months to a date in UTC, preserving the day-of-month where the
-// target month is long enough (JS Date normalizes overflow, e.g. Jan 31 + 1mo
-// → Mar 3; acceptable for a billing-pause resume anchor). Used to compute the
-// University pause `resumes_at` (now + 1 billing cycle).
+// Add `n` whole months to a date in UTC. A day the target month does not have
+// becomes its last day, as Stripe renews (Jan 31 + 1 month → Feb 28).
 function addUtcMonths(from: Date, n: number): Date {
   const d = new Date(from.getTime());
   d.setUTCMonth(d.getUTCMonth() + n);
+  if (d.getUTCDate() !== from.getUTCDate()) d.setUTCDate(0);
   return d;
 }
 
@@ -3587,43 +3586,109 @@ export function portalRoutes(db: Db): Router {
     }
   });
 
-  // POST /university/pause { months? = 1 }
-  //   → Stripe pause_collection { behavior: 'void' } for one billing cycle.
-  //     Voids invoices during the pause; collection resumes at resumes_at.
+  // POST /university/pause
+  //   → One free month, at most once in twelve months (owner, 2026-12-24).
+  //     Stripe pause_collection { behavior: 'void' } voids the next renewal and
+  //     only that one; the membership stays open meanwhile. 409 with a sentence
+  //     for the member when it does not apply. The body is ignored: the length
+  //     is not the caller's choice.
   router.post("/university/pause", async (req: Request, res: Response) => {
     const resolved = await resolveUniversitySubscription(req, res);
     if (!resolved) return;
     const { accountId, subId } = resolved;
+    const refuse = (error: string) => void res.status(409).json({ error });
+    const day = (date: Date) =>
+      date.toLocaleDateString("en-US", {
+        month: "long",
+        day: "numeric",
+        year: "numeric",
+        timeZone: "UTC",
+      });
 
-    // Contract is single-cycle; `months` is accepted for forward-compat but
-    // clamped to 1 (the only supported value today).
-    const body = (req.body ?? {}) as { months?: unknown };
-    const monthsRaw = Number(body.months);
-    const months =
-      Number.isFinite(monthsRaw) && monthsRaw >= 1 ? Math.trunc(monthsRaw) : 1;
-
-    // resumes_at = now + one billing cycle (monthly). Computed from a UTC date
-    // so the day-of-month anchor is preserved across month-length differences.
-    const resumesAtMs = addUtcMonths(new Date(), months).getTime();
-    const resumesAtUnix = Math.floor(resumesAtMs / 1000);
-
+    let claimId: string | null = null;
     try {
+      // Asked live: our own row does not follow a plan change, and does not know
+      // of a cancel that waits for the period end.
+      const sub = await stripeRequest<
+        StripeSubscriptionPeriodLike & {
+          status?: string;
+          cancel_at?: number | null;
+          cancel_at_period_end?: boolean;
+          pause_collection?: { resumes_at?: number | null } | null;
+          items?: {
+            data?: Array<{ price?: { recurring?: { interval?: string } | null } | null }>;
+          };
+        }
+      >("GET", `/subscriptions/${subId}`, undefined, universityStripeKey());
+
+      // Voiding a yearly renewal would give away the year, not a month.
+      if (sub.items?.data?.[0]?.price?.recurring?.interval !== "month") {
+        return refuse(
+          "Your membership is paid by the year, so there is no monthly charge to pause.",
+        );
+      }
+      // Stripe keeps retrying an invoice from before the pause, so "you won't be
+      // charged" would not be true.
+      if (sub.status === "past_due" || sub.status === "unpaid") {
+        return refuse(
+          "Your last payment did not go through, and a pause does not stop that charge. Please update your card first.",
+        );
+      }
+      if (sub.status === "canceled" || sub.cancel_at_period_end || sub.cancel_at) {
+        return refuse(
+          "Your membership is already set to end, so there is no charge to pause.",
+        );
+      }
+      // From an earlier press, or set by hand at Stripe: a second pause would
+      // overwrite its end date.
+      if (sub.pause_collection) {
+        const until = sub.pause_collection.resumes_at;
+        return refuse(
+          `Your membership is already paused${until ? ` until ${day(new Date(until * 1000))}` : ""}.`,
+        );
+      }
+      const renewal = subscriptionPeriod(sub).end;
+      if (!renewal) throw new Error("subscription has no period end");
+
+      // One day before the renewal after the next one: exactly one renewal falls
+      // inside the pause, on whatever day the member presses the button.
+      const resumesAt = addUtcMonths(renewal, 1);
+      resumesAt.setUTCDate(resumesAt.getUTCDate() - 1);
+
+      const claim = await svc.claimUniversityPause(accountId, resumesAt);
+      if ("nextPauseAt" in claim) {
+        return refuse(
+          `You have already used your free month. You can pause again from ${day(claim.nextPauseAt)}.`,
+        );
+      }
+      claimId = claim.claimId;
       await stripeRequest(
         "POST",
         `/subscriptions/${subId}`,
-        { pause_collection: { behavior: "void", resumes_at: resumesAtUnix } },
+        {
+          pause_collection: {
+            behavior: "void",
+            resumes_at: Math.floor(resumesAt.getTime() / 1000),
+          },
+        },
         universityStripeKey(),
       );
-      void svc.logAction(accountId, "university_paused", {});
-      res.json({
-        status: "paused",
-        resumesAt: new Date(resumesAtUnix * 1000).toISOString(),
-      });
+      res.json({ status: "paused", resumesAt: resumesAt.toISOString() });
     } catch (err) {
       logger.error(
         { err, accountId },
         "portal/university/pause: Stripe update failed",
       );
+      if (claimId) {
+        try {
+          await svc.releaseUniversityPause(claimId);
+        } catch (releaseErr) {
+          logger.error(
+            { err: releaseErr, accountId, claimId },
+            "portal/university/pause: could not give the free month back",
+          );
+        }
+      }
       res.status(500).json({ error: "Failed to pause membership" });
     }
   });
