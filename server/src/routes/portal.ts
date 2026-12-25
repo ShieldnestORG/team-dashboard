@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Router, type Request, type Response } from "express";
 import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 import type { Db } from "@paperclipai/db";
@@ -644,10 +645,44 @@ export function portalRoutes(db: Db): Router {
   const impSvc = adminImpersonationService(db);
 
   // -- Login: issue magic link ------------------------------------------------
-  router.post("/login", async (req: Request, res: Response) => {
+  //
+  // Two limits on sign-in link emails: 5 per client per 15 minutes, and 3 per
+  // email address per hour (keyed on a SHA-256 of the normalized address, so
+  // the raw address is never held). Over either limit the caller gets the
+  // same 200 { ok: true } as any other request and no email is sent, and no
+  // rate-limit headers are set, so the response reveals nothing.
+  function loginEmail(req: Request): string | null {
     const body = (req.body ?? {}) as { email?: unknown };
     const email = typeof body.email === "string" ? body.email.trim() : "";
-    if (!email || !EMAIL_RE.test(email) || email.length > 320) {
+    if (!email || !EMAIL_RE.test(email) || email.length > 320) return null;
+    return email;
+  }
+  const sendLoginOk = (_req: Request, res: Response) => {
+    res.status(200).json({ ok: true });
+  };
+  const loginClientLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 5,
+    standardHeaders: false,
+    legacyHeaders: false,
+    keyGenerator: (req: Request): string => ipKeyGenerator(req.ip ?? ""),
+    handler: sendLoginOk,
+  });
+  const loginEmailLimiter = rateLimit({
+    windowMs: 60 * 60 * 1000,
+    limit: 3,
+    standardHeaders: false,
+    legacyHeaders: false,
+    // Malformed addresses fall through to the route's 400.
+    skip: (req: Request) => loginEmail(req) === null,
+    keyGenerator: (req: Request): string =>
+      `email:${createHash("sha256").update((loginEmail(req) ?? "").toLowerCase()).digest("hex")}`,
+    handler: sendLoginOk,
+  });
+
+  router.post("/login", loginClientLimiter, loginEmailLimiter, async (req: Request, res: Response) => {
+    const email = loginEmail(req);
+    if (!email) {
       // Do NOT leak whether the email is registered — return ok regardless of
       // shape errors past basic format. We only reject obviously malformed
       // input so the request body parser still rejects empty bodies cleanly.
