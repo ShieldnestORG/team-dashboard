@@ -37,6 +37,7 @@ import {
   activatePendingUniversityMembership,
   handleUniversitySubscriptionUpdated,
   handleUniversitySubscriptionDeleted,
+  handleUniversityRefund,
   handleVoiceAddonCheckout,
   handleVoiceAddonSubscriptionUpdated,
   handleVoiceAddonSubscriptionDeleted,
@@ -44,11 +45,11 @@ import {
   invoiceLinesAreVoiceAddon,
   VOICE_ADDON_PRODUCT,
   type InvoiceLineForAddonCheck,
+  type UniversityRefundedCharge,
 } from "../services/university-stripe-handler.js";
 import {
   handleReferralAttribution,
   handleReferralInvoicePaid,
-  handleReferralRefund,
 } from "../services/university-referrals.js";
 import {
   uploadUniversityPurchaseConversion,
@@ -864,15 +865,8 @@ export async function dispatchUniversityEvent(
     return;
   }
 
-  // charge.refunded — reverse the referral credit for the affected invoice
-  // (credit-only, so no cash clawback).
   if (event.type === "charge.refunded") {
-    const charge = event.data.object as {
-      id: string;
-      invoice?: string | null;
-      customer?: string | null;
-    };
-    await handleReferralRefund(db, charge);
+    await handleUniversityRefund(db, event.data.object as UniversityRefundedCharge);
     return;
   }
 
