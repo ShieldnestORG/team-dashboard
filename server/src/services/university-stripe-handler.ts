@@ -740,6 +740,11 @@ export async function handleUniversitySubscriptionUpdated(
     );
     return { matched: 0, status: null };
   }
+  // Ended: the same as Stripe's "deleted" message, goodbye mail included. The
+  // daily check can hear of it first, and that message then changes nothing.
+  if (sub.status === "canceled") {
+    return { ...(await handleUniversitySubscriptionDeleted(db, sub)), status };
+  }
 
   const now = new Date();
 

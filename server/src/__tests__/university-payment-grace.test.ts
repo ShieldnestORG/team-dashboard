@@ -552,11 +552,15 @@ describeDb("university membership with a failed renewal (integration)", () => {
       expect(mails()).toEqual([]);
     });
 
-    it("ends a membership Stripe has ended", async () => {
+    it("ends a membership Stripe has ended, and says goodbye once", async () => {
       const m = await member("past_due", 15);
       stripe.mockResolvedValue({ status: "canceled" });
       await runUniversityDunningD3(db);
       expect((await row(m)).status).toBe("cancelled");
+
+      // Stripe's own message can come after the daily check.
+      await message("customer.subscription.deleted", { id: m.subId, status: "canceled" });
+      expect(mails()).toEqual(["university_canceled"]);
     });
 
     it("starts the two weeks once the failing subscription is the only one left", async () => {
