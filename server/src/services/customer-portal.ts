@@ -1184,8 +1184,8 @@ export function customerPortalService(db: Db) {
   }
 
   /**
-   * The member's most-recent University (Starwise) Stripe subscription id —
-   * the one the billing save-flow (cancel / pause / reactivate) operates on.
+   * The member's most-recent University (Starwise) Stripe subscription — the
+   * one the billing save-flow (cancel / pause / reactivate) operates on.
    *
    * Reads from `university_subscriptions` (written ONLY by the University
    * checkout/webhook, which authenticate with universityStripeKey()), so the
@@ -1196,15 +1196,19 @@ export function customerPortalService(db: Db) {
    * still owns a live subscription they may reactivate), and returns the most
    * recently created row. Null when no subscription id has been recorded yet.
    */
-  async function getUniversityStripeSubscriptionId(
-    accountId: string,
-  ): Promise<string | null> {
+  async function getUniversitySubscription(accountId: string): Promise<{
+    stripeSubscriptionId: string;
+    plan: string | null;
+    status: string | null;
+  } | null> {
     const account = await getAccount(accountId);
     if (!account) return null;
     const email = normalizeEmail(account.email);
     const rows = await db
       .select({
         stripeSubscriptionId: universitySubscriptions.stripeSubscriptionId,
+        plan: universitySubscriptions.plan,
+        status: universitySubscriptions.status,
       })
       .from(universitySubscriptions)
       .where(
@@ -1218,7 +1222,57 @@ export function customerPortalService(db: Db) {
       )
       .orderBy(desc(universitySubscriptions.createdAt))
       .limit(1);
-    return rows[0]?.stripeSubscriptionId ?? null;
+    const row = rows[0];
+    if (!row?.stripeSubscriptionId) return null;
+    return { ...row, stripeSubscriptionId: row.stripeSubscriptionId };
+  }
+
+  /**
+   * Take the member's free month: one in twelve months, counted in
+   * customer_action_log (kind `university_paused`). Runs before Stripe is asked;
+   * releaseUniversityPause gives the month back when Stripe refuses. The lock on
+   * the account row makes two quick presses take turns, so only one can win.
+   */
+  async function claimUniversityPause(
+    accountId: string,
+    resumesAt: Date,
+  ): Promise<{ claimId: string } | { nextPauseAt: Date }> {
+    return db.transaction(async (tx) => {
+      await tx
+        .select({ id: customerAccounts.id })
+        .from(customerAccounts)
+        .where(eq(customerAccounts.id, accountId))
+        .for("update");
+      const [last] = await tx
+        .select({ at: customerActionLog.createdAt })
+        .from(customerActionLog)
+        .where(
+          and(
+            eq(customerActionLog.accountId, accountId),
+            eq(customerActionLog.kind, "university_paused"),
+          ),
+        )
+        .orderBy(desc(customerActionLog.createdAt))
+        .limit(1);
+      if (last) {
+        const nextPauseAt = new Date(last.at);
+        nextPauseAt.setUTCFullYear(nextPauseAt.getUTCFullYear() + 1);
+        if (nextPauseAt > new Date()) return { nextPauseAt };
+      }
+      const [claim] = await tx
+        .insert(customerActionLog)
+        .values({
+          accountId,
+          kind: "university_paused",
+          payload: { resumesAt: resumesAt.toISOString() },
+        })
+        .returning({ id: customerActionLog.id });
+      return { claimId: claim.id };
+    });
+  }
+
+  async function releaseUniversityPause(claimId: string): Promise<void> {
+    await db.delete(customerActionLog).where(eq(customerActionLog.id, claimId));
   }
 
   /**
@@ -3999,7 +4053,9 @@ export function customerPortalService(db: Db) {
     isUniversityAccount,
     hasUniversityBillingRecord,
     getUniversityStripeCustomerId,
-    getUniversityStripeSubscriptionId,
+    getUniversitySubscription,
+    claimUniversityPause,
+    releaseUniversityPause,
     recordCancelFeedback,
     setStripeCustomerId,
     recordRep,

@@ -107,6 +107,12 @@ member can still reach their Stripe billing page. The `/university/cancel`,
 `/university/pause` and `/university/reactivate` actions are member endpoints and
 answer 403 once a membership has ended.
 
+A pause is one free month, at most once in twelve months, and the membership stays
+open during it. Each one is a `university_paused` row in `customer_action_log`,
+written before Stripe is asked and removed again if Stripe refuses. `/university/pause`
+answers 409 with a sentence for the member when the free month is used, for a yearly
+membership, and while a payment is failing.
+
 Future work (out of scope for MVP): a customer can have multiple companies and
 a portal session can switch between them.
 

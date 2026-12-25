@@ -85,6 +85,7 @@ function makeDb(state: State) {
           orderBy: () => chain,
           leftJoin: () => chain,
           limit: () => chain,
+          for: () => chain,
           then: (resolve: (v: unknown[]) => void, reject?: (e: unknown) => void) => {
             try {
               if (table === "accounts") return resolve(state.accounts as unknown[]);
@@ -124,7 +125,10 @@ function makeDb(state: State) {
           });
         }
         const handle: any = {
-          returning: () => ({ then: (resolve: (v: unknown[]) => void) => resolve([]) }),
+          returning: () => ({
+            then: (resolve: (v: unknown[]) => void) =>
+              resolve(name === "actionLog" ? [{ id: "log-row-1" }] : []),
+          }),
           then: (resolve: () => void) => resolve(),
         };
         return handle;
@@ -132,12 +136,14 @@ function makeDb(state: State) {
     };
   }
 
-  return {
+  const stub = {
     select: selectImpl,
     insert: insertImpl,
     update: () => ({ set: () => ({ where: () => Promise.resolve() }) }),
     delete: () => ({ where: () => Promise.resolve() }),
+    transaction: (run: (tx: unknown) => unknown) => run(stub),
   };
+  return stub;
 }
 
 function freshState(overrides: Partial<State> = {}): State {

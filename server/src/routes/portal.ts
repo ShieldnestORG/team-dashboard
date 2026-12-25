@@ -47,6 +47,7 @@ import { universitySessionsService } from "../services/university-sessions.js";
 import { voiceBudgetService } from "../services/voice-budget.js";
 import { coherenceService } from "../services/coherence.js";
 import { createCheckoutSession } from "../services/stripe-checkout.js";
+import { PLAN_ANNUAL, resolvePlanKey } from "../services/university-founding.js";
 import {
   VOICE_ADDON_TIERS,
   type VoiceAddonTier,
@@ -3513,12 +3514,17 @@ export function portalRoutes(db: Db): Router {
   // Portal hand-off — separate surface, unchanged.
 
   // Shared prelude: gate (non-impersonating + member), require Stripe to be
-  // configured, then resolve the member's University subscription id. Returns
-  // { accountId, subId } on success, or null after writing the response.
+  // configured, then resolve the member's University subscription. Returns null
+  // after writing the response.
   async function resolveUniversitySubscription(
     req: Request,
     res: Response,
-  ): Promise<{ accountId: string; subId: string } | null> {
+  ): Promise<{
+    accountId: string;
+    subId: string;
+    plan: string | null;
+    status: string | null;
+  } | null> {
     if (!requireNonImpersonating(req, res)) return null;
     const accountId = await requireUniversityMember(req, res);
     if (!accountId) return null;
@@ -3526,9 +3532,9 @@ export function portalRoutes(db: Db): Router {
       res.status(503).json({ error: "Stripe not configured" });
       return null;
     }
-    let subId: string | null;
+    let sub: Awaited<ReturnType<typeof svc.getUniversitySubscription>>;
     try {
-      subId = await svc.getUniversityStripeSubscriptionId(accountId);
+      sub = await svc.getUniversitySubscription(accountId);
     } catch (err) {
       logger.error(
         { err, accountId },
@@ -3537,14 +3543,15 @@ export function portalRoutes(db: Db): Router {
       res.status(500).json({ error: "Failed to load subscription" });
       return null;
     }
-    if (!subId) {
+    if (!sub) {
       res.status(400).json({
         error:
           "No University subscription found for this account. Contact support.",
       });
       return null;
     }
-    return { accountId, subId };
+    const { stripeSubscriptionId: subId, plan, status } = sub;
+    return { accountId, subId, plan, status };
   }
 
   // POST /university/cancel { reason? }
@@ -3595,45 +3602,81 @@ export function portalRoutes(db: Db): Router {
     }
   });
 
-  // POST /university/pause { months? = 1 }
-  //   → Stripe pause_collection { behavior: 'void' } for one billing cycle.
-  //     Voids invoices during the pause; collection resumes at resumes_at.
+  // POST /university/pause
+  //   → One free month, at most once in twelve months (owner, 2026-12-24).
+  //     Stripe pause_collection { behavior: 'void' } voids that month's invoice;
+  //     collection resumes at resumes_at and the membership stays open meanwhile.
+  //     409 with a sentence for the member when it does not apply. The body is
+  //     ignored: the length is not the caller's choice.
   router.post("/university/pause", async (req: Request, res: Response) => {
     const resolved = await resolveUniversitySubscription(req, res);
     if (!resolved) return;
-    const { accountId, subId } = resolved;
+    const { accountId, subId, plan, status } = resolved;
 
-    // Contract is single-cycle; `months` is accepted for forward-compat but
-    // clamped to 1 (the only supported value today).
-    const body = (req.body ?? {}) as { months?: unknown };
-    const monthsRaw = Number(body.months);
-    const months =
-      Number.isFinite(monthsRaw) && monthsRaw >= 1 ? Math.trunc(monthsRaw) : 1;
+    // Voiding a yearly invoice would give away the year, not a month.
+    if (resolvePlanKey(plan) === PLAN_ANNUAL) {
+      res.status(409).json({
+        error:
+          "Your membership is paid by the year, so there is no monthly charge to pause.",
+      });
+      return;
+    }
+    // Stripe keeps retrying an invoice from before the pause, so "you won't be
+    // charged" would not be true.
+    if (status === "past_due") {
+      res.status(409).json({
+        error:
+          "Your last payment did not go through, and a pause does not stop that charge. Please update your card first.",
+      });
+      return;
+    }
 
-    // resumes_at = now + one billing cycle (monthly). Computed from a UTC date
-    // so the day-of-month anchor is preserved across month-length differences.
-    const resumesAtMs = addUtcMonths(new Date(), months).getTime();
-    const resumesAtUnix = Math.floor(resumesAtMs / 1000);
+    // resumes_at = now + one month. Computed from a UTC date so the
+    // day-of-month anchor is preserved across month-length differences.
+    const resumesAtUnix = Math.floor(addUtcMonths(new Date(), 1).getTime() / 1000);
+    const resumesAt = new Date(resumesAtUnix * 1000);
 
+    let claimId: string | null = null;
     try {
+      const claim = await svc.claimUniversityPause(accountId, resumesAt);
+      if ("nextPauseAt" in claim) {
+        const next = claim.nextPauseAt.toLocaleDateString("en-US", {
+          month: "long",
+          day: "numeric",
+          year: "numeric",
+          timeZone: "UTC",
+        });
+        res.status(409).json({
+          error: `You have already used your free month. You can pause again from ${next}.`,
+        });
+        return;
+      }
+      claimId = claim.claimId;
       await stripeRequest(
         "POST",
         `/subscriptions/${subId}`,
         { pause_collection: { behavior: "void", resumes_at: resumesAtUnix } },
         universityStripeKey(),
       );
-      void svc.logAction(accountId, "university_paused", {});
-      res.json({
-        status: "paused",
-        resumesAt: new Date(resumesAtUnix * 1000).toISOString(),
-      });
     } catch (err) {
       logger.error(
         { err, accountId },
         "portal/university/pause: Stripe update failed",
       );
+      if (claimId) {
+        try {
+          await svc.releaseUniversityPause(claimId);
+        } catch (releaseErr) {
+          logger.error(
+            { err: releaseErr, accountId, claimId },
+            "portal/university/pause: could not give the free month back",
+          );
+        }
+      }
       res.status(500).json({ error: "Failed to pause membership" });
+      return;
     }
+    res.json({ status: "paused", resumesAt: resumesAt.toISOString() });
   });
 
   // POST /university/reactivate
