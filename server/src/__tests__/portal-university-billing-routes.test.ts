@@ -85,6 +85,7 @@ function makeDb(state: State) {
           orderBy: () => chain,
           leftJoin: () => chain,
           limit: () => chain,
+          for: () => chain,
           then: (resolve: (v: unknown[]) => void, reject?: (e: unknown) => void) => {
             try {
               if (table === "accounts") return resolve(state.accounts as unknown[]);
@@ -124,7 +125,10 @@ function makeDb(state: State) {
           });
         }
         const handle: any = {
-          returning: () => ({ then: (resolve: (v: unknown[]) => void) => resolve([]) }),
+          returning: () => ({
+            then: (resolve: (v: unknown[]) => void) =>
+              resolve(name === "actionLog" ? [{ id: "log-row-1" }] : []),
+          }),
           then: (resolve: () => void) => resolve(),
         };
         return handle;
@@ -132,12 +136,14 @@ function makeDb(state: State) {
     };
   }
 
-  return {
+  const stub = {
     select: selectImpl,
     insert: insertImpl,
     update: () => ({ set: () => ({ where: () => Promise.resolve() }) }),
     delete: () => ({ where: () => Promise.resolve() }),
+    transaction: (run: (tx: unknown) => unknown) => run(stub),
   };
+  return stub;
 }
 
 function freshState(overrides: Partial<State> = {}): State {
@@ -253,12 +259,19 @@ describe("portal university billing save-flow routes", () => {
     expect(state.cancelFeedback[0].reason).toBeNull();
   });
 
-  it("POST /university/pause sets pause_collection void with a resumes_at ~1 month out and returns paused + resumesAt", async () => {
+  // The rules of the free month (once a year, one renewal) are in university-pause.test.ts.
+  it("POST /university/pause reads the subscription, then sets pause_collection void and returns paused + resumesAt", async () => {
     const state = freshState();
     const app = buildApp(state);
-    mockStripeRequest.mockResolvedValueOnce({});
+    mockStripeRequest
+      .mockResolvedValueOnce({
+        status: "active",
+        items: {
+          data: [{ current_period_end: PERIOD_END_UNIX, price: { recurring: { interval: "month" } } }],
+        },
+      })
+      .mockResolvedValueOnce({});
 
-    const before = Date.now();
     const res = await request(local.via(app))
       .post("/api/portal/university/pause")
       .set("Origin", TRUSTED_ORIGIN)
@@ -268,13 +281,15 @@ describe("portal university billing save-flow routes", () => {
     expect(res.status).toBe(200);
     expect(res.body.status).toBe("paused");
     const resumesAtMs = new Date(res.body.resumesAt).getTime();
-    // ~1 month out: between 28 and 31 days from now.
-    const days = (resumesAtMs - before) / (24 * 60 * 60 * 1000);
-    expect(days).toBeGreaterThan(27);
-    expect(days).toBeLessThan(32);
 
-    expect(mockStripeRequest).toHaveBeenCalledTimes(1);
-    const [method, path, body, key] = mockStripeRequest.mock.calls[0];
+    expect(mockStripeRequest).toHaveBeenCalledTimes(2);
+    expect(mockStripeRequest.mock.calls[0]).toEqual([
+      "GET",
+      `/subscriptions/${SUB_ID}`,
+      undefined,
+      "rk_test_university",
+    ]);
+    const [method, path, body, key] = mockStripeRequest.mock.calls[1];
     expect(method).toBe("POST");
     expect(path).toBe(`/subscriptions/${SUB_ID}`);
     expect((body as any).pause_collection.behavior).toBe("void");

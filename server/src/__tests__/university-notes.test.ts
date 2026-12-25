@@ -13,6 +13,9 @@
 //   - GET returns the member's notes, newest first
 //   - GET?lessonSlug=<slug> filters to a single lesson
 //   - DELETE removes a note
+//   - saving a note sends its text to our own index server and nowhere else
+//   - a lesson note gets its title from its own first words; nothing is stored
+//   - a free note keeps the title box for the member; a stored title always wins
 //
 // Skips cleanly (NO fake pass) if embedded Postgres is unavailable, matching
 // university-progress.test.ts. The skip prints its reason.
@@ -25,6 +28,11 @@
 import express from "express";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+
+// Read once at import by the embedding client, so it has to be set before.
+vi.hoisted(() => {
+  process.env.EMBED_URL = "http://own-index.test";
+});
 
 // The portal service imports the magic-link email callback at module load.
 // No-op it so nothing touches the network (mirrors university-progress.test.ts).
@@ -53,7 +61,12 @@ import {
 import { startNoPgvectorTestDatabase } from "./helpers/embedded-postgres-no-pgvector.js";
 import { portalRoutes } from "../routes/portal.js";
 import { errorHandler } from "../middleware/index.js";
-import { issueSession, PORTAL_SESSION_COOKIE } from "../services/customer-portal.js";
+import {
+  issueSession,
+  noteTitle,
+  PORTAL_SESSION_COOKIE,
+  STANDALONE_LESSON_SLUG,
+} from "../services/customer-portal.js";
 import { useLocalServer } from "./helpers/supertest-server.js";
 
 const PORTAL_SECRET = "test-test-test-test-test-test-test-test-secret"; // >= 32 chars
@@ -89,6 +102,34 @@ if (dbMode === "skip") {
       }`,
   );
 }
+
+describe("noteTitle", () => {
+  const lesson = (body: string, title: string | null = null) =>
+    noteTitle({ lessonSlug: "coherence-101", title, body });
+
+  it("uses a short first line as it stands", () => {
+    expect(lesson("  Breathe out\tfirst.  \r\nThen pick up.")).toBe(
+      "Breathe out first.",
+    );
+  });
+
+  it("cuts a long first line after the last whole word that fits", () => {
+    const fits = `${"x".repeat(20)} ${"y".repeat(27)}`; // exactly 48 characters
+    expect(lesson(fits)).toBe(fits);
+    expect(lesson(`${fits} z`)).toBe(`${fits}…`);
+    expect(lesson(`${fits}z`)).toBe(`${"x".repeat(20)}…`);
+  });
+
+  it("cuts one very long word, and never through an emoji", () => {
+    expect(lesson("a".repeat(300))).toBe(`${"a".repeat(48)}…`);
+    expect(lesson("🌱".repeat(60))).toBe(`${"🌱".repeat(48)}…`);
+  });
+
+  it("gives an empty note no title", () => {
+    expect(lesson("")).toBeNull();
+    expect(lesson(" \n ")).toBeNull();
+  });
+});
 
 describeDb("university notes endpoints (integration)", () => {
   let db!: ReturnType<typeof createDb>;
@@ -143,6 +184,8 @@ describeDb("university notes endpoints (integration)", () => {
   }, 60_000);
 
   afterEach(async () => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     await db.delete(universityNotes);
   });
 
@@ -310,5 +353,103 @@ describeDb("university notes endpoints (integration)", () => {
 
     const rows = await db.select().from(universityNotes);
     expect(rows).toHaveLength(0);
+  });
+
+  const LONG_NOTE =
+    "I noticed that I hold my breath whenever the phone rings at work.";
+
+  function saveNote(note: {
+    lessonSlug: string;
+    noteKey: string;
+    body: string;
+    title?: string;
+  }) {
+    return request(local.via(app))
+      .post("/api/portal/university/notes")
+      .set("Origin", TRUSTED_ORIGIN)
+      .set("Cookie", memberCookie())
+      .send(note);
+  }
+
+  function listNotes() {
+    return request(local.via(app))
+      .get("/api/portal/university/notes")
+      .set("Cookie", memberCookie());
+  }
+
+  it("saving a note sends its text to our own index server and nowhere else", async () => {
+    // Keys are set, as on a server where a model service is configured.
+    vi.stubEnv("UNIVERSITY_OLLAMA_API_KEY", "test-key");
+    vi.stubEnv("OLLAMA_API_KEY", "test-key");
+    const hosts: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string | URL | Request) => {
+        hosts.push(new URL(url instanceof Request ? url.url : url).host);
+        return new Response("no", { status: 422 });
+      }),
+    );
+
+    const res = await saveNote({
+      lessonSlug: "coherence-101",
+      noteKey: "takeaway",
+      body: LONG_NOTE,
+    });
+    expect(res.status).toBe(200);
+
+    // The index call runs after the reply; it is the last thing a save starts.
+    await vi.waitFor(() => expect(hosts).toContain("own-index.test"));
+    expect(hosts).toEqual(["own-index.test"]);
+  });
+
+  it("a lesson note gets its title from its own first words, and nothing is stored", async () => {
+    const saved = await saveNote({
+      lessonSlug: "coherence-101",
+      noteKey: "takeaway",
+      body: LONG_NOTE,
+    });
+    const title = "I noticed that I hold my breath whenever the…";
+    expect(saved.body.note.title).toBe(title);
+    expect((await listNotes()).body.notes[0].title).toBe(title);
+
+    // Lesson notes save themselves mid-sentence, so the title must follow the text.
+    await saveNote({
+      lessonSlug: "coherence-101",
+      noteKey: "takeaway",
+      body: "Breathe out first.",
+    });
+    expect((await listNotes()).body.notes[0].title).toBe("Breathe out first.");
+
+    const rows = await db.select().from(universityNotes);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].title).toBeNull();
+  });
+
+  it("a free note keeps its title box for the member", async () => {
+    const free = {
+      lessonSlug: STANDALONE_LESSON_SLUG,
+      noteKey: "n1",
+      body: LONG_NOTE,
+    };
+    expect((await saveNote(free)).body.note.title).toBeNull();
+    expect((await listNotes()).body.notes[0].title).toBeNull();
+
+    const named = await saveNote({ ...free, title: "Phone calls" });
+    expect(named.body.note.title).toBe("Phone calls");
+  });
+
+  it("a title that is already stored always wins", async () => {
+    await db.insert(universityNotes).values({
+      accountId: memberAccountId,
+      email: MEMBER_EMAIL,
+      lessonSlug: "coherence-101",
+      noteKey: "takeaway",
+      body: LONG_NOTE,
+      title: "Holding my breath",
+      tags: ["fear"],
+    });
+    const [note] = (await listNotes()).body.notes;
+    expect(note.title).toBe("Holding my breath");
+    expect(note.tags).toEqual(["fear"]);
   });
 });

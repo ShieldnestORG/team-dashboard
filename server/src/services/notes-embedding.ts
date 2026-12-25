@@ -3,26 +3,24 @@
  *
  * After a member saves a note, we (best-effort) compute a 1024-dim embedding via
  * the shared BGE-M3 service and persist it, so "find related notes" (semantic
- * search) works. Mirrors notes-enrichment.ts: runs OUT of the request path (the
- * caller does NOT await it), NEVER throws — every failure is swallowed — and
- * self-limits (skips bodies below the floor). It re-embeds on EVERY save, so an
+ * search) works. Runs OUT of the request path (the caller does NOT await it),
+ * NEVER throws — every failure is swallowed — and self-limits (skips bodies
+ * below the floor). It re-embeds on EVERY save, so an
  * edited note's vector stays current (the Optimize Me original only embedded on
  * create — that bug is fixed here by not gating to "create only").
  *
  * Persistence is injected (`apply`) by the caller — pass `svc.setNoteEmbedding`
- * — so this module has no DB/service coupling, exactly like enrichNote.
+ * — so this module has no DB/service coupling.
  *
  * Embeddings ride the SAME shared BGE-M3 service (EMBED_URL/EMBED_API_KEY) as
- * intel/glossary. The dedicated-key isolation (UNIVERSITY_OLLAMA_API_KEY) is
- * only for the enrichment LLM label call — NOT embeddings.
+ * intel/glossary, which runs on our own server.
  */
 
 import { getEmbedding } from "./intel-embeddings.js";
 import { logger } from "../middleware/logger.js";
 
-// Below this the note is too low-signal to embed usefully. Matches the
-// enrichment self-limit floor (notes-enrichment.ts MIN_BODY_LEN) so short
-// in-lesson one-liners don't pollute semantic search with boilerplate.
+// Below this the note is too low-signal to embed usefully, so short in-lesson
+// one-liners don't pollute semantic search with boilerplate.
 const MIN_BODY_LEN = 40;
 
 export interface EmbedNoteArgs {

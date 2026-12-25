@@ -147,6 +147,11 @@ member entity is real, while login reuses the shared magic-link
     membership and sends the emails held back at checkout; then the referral
     engine. **The University webhook endpoint must subscribe `invoice.paid`,
     otherwise a bank payer stays `pending` for ever.**
+  - `charge.refunded` → only when all of the payment was given back: takes back
+    the referral credit that payment earned and, when it was the newest payment,
+    ends the subscription at Stripe at once (`customer.subscription.deleted`
+    then closes the membership). To give a member a gift and keep them, refund
+    less than the whole payment.
   - `customer.subscription.updated` → mirror `status` onto BOTH rows:
     `active|trialing → active`, `past_due|unpaid → past_due`,
     `canceled|incomplete_expired → cancelled`. University has **no paused
@@ -162,7 +167,8 @@ member entity is real, while login reuses the shared magic-link
     update, the member is cancelled only when no other subscription of theirs is
     `active` or `past_due`.
 - **Backend handlers:** `handleUniversityCheckout`,
-  `handleUniversitySubscriptionUpdated`, `handleUniversitySubscriptionDeleted`
+  `handleUniversitySubscriptionUpdated`, `handleUniversitySubscriptionDeleted`,
+  `handleUniversityRefund`
   in `server/src/services/university-stripe-handler.ts`. All idempotent.
 - **Daily check:** `university:dunning-d3` asks Stripe
   (`GET /subscriptions/{id}`) how every `past_due` subscription stands before it

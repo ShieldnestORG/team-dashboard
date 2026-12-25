@@ -270,11 +270,12 @@ export const universityNotes = pgTable(
     // ("__standalone__") notes use a client-minted UUID here.
     noteKey: text("note_key").notNull(),
     body: text("body").notNull(),
-    // Optional short title. Nullable — lesson notes may have none; the
-    // fire-and-forget enrichment backfills it ONLY when still NULL (a user-set
-    // title is never overwritten).
+    // Optional short title. Nullable — lesson notes have none; the portal then
+    // shows their first words (noteTitle in the server's customer-portal.ts),
+    // which are never stored here.
     title: text("title"),
-    // AI/user tags. NOT NULL with an empty-array default so every row always
+    // Tags. Nothing writes them since 2026-12-24; notes labelled before that
+    // keep theirs. NOT NULL with an empty-array default so every row always
     // has an array to read. GIN index (`university_notes_tags_gin`) added in
     // migration 0156.
     tags: text("tags").array().notNull().default(sql`'{}'`),

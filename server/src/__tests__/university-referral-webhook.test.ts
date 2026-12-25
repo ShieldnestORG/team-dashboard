@@ -7,11 +7,13 @@
 //     legitimate new referred member is attributed (NOT blocked as an existing
 //     member) and the member/subscription rows are still created.
 //   - invoice.paid (the new handler) accrues the referrer's $10 credit.
-//   - charge.refunded (the new handler) reverses it.
+//   - charge.refunded: all of the newest payment given back takes the credit
+//     back and ends the membership; an older payment takes only its own credit
+//     back; part of a payment changes nothing.
 //   - signature verification is REAL (a tampered signature is rejected 400).
 //   - a replayed invoice.paid does not double-credit.
 //
-// The single outbound Stripe call (customer balance_transactions) is mocked.
+// The outbound Stripe calls are mocked.
 // Skips cleanly (NO fake pass) if embedded Postgres is unavailable.
 // ---------------------------------------------------------------------------
 
@@ -21,7 +23,11 @@ import request from "supertest";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { sql } from "drizzle-orm";
 
-const stripeRequestMock = vi.hoisted(() => vi.fn(async () => ({ id: "cbtxn_test" })));
+const stripeRequestMock = vi.hoisted(() =>
+  vi.fn(async (_method: string, _path: string, ..._rest: unknown[]): Promise<unknown> => ({
+    id: "cbtxn_test",
+  })),
+);
 vi.mock("../services/stripe-client.js", async (importOriginal) => {
   const actual = (await importOriginal()) as Record<string, unknown>;
   return {
@@ -152,7 +158,8 @@ function addonInvoicePaidEvent(): unknown {
   };
 }
 
-function chargeRefundedEvent(): unknown {
+// The shape Stripe sends today: a charge no longer names its invoice.
+function chargeRefundedEvent(overrides: Record<string, unknown> = {}): unknown {
   return {
     id: "evt_charge_refunded",
     type: "charge.refunded",
@@ -160,12 +167,56 @@ function chargeRefundedEvent(): unknown {
       object: {
         id: "ch_wh_refund",
         object: "charge",
-        invoice: "in_wh_1",
         customer: REFERRED_CUSTOMER,
+        payment_intent: "pi_wh_1",
+        amount: 5000,
+        amount_refunded: 5000,
+        refunded: true,
+        ...overrides,
       },
     },
   };
 }
+
+function subscriptionDeletedEvent(): unknown {
+  return {
+    id: "evt_sub_deleted",
+    type: "customer.subscription.deleted",
+    data: { object: { id: REFERRED_SUB, object: "subscription", status: "canceled" } },
+  };
+}
+
+/** Stripe's side of a refund. Ending the subscription changes its live status. */
+function stripeForRefund({
+  subscription = REFERRED_SUB,
+  status = "active",
+  newerPaid = [] as Array<{ id: string; amount_paid: number }>,
+} = {}) {
+  stripeRequestMock.mockImplementation(async (method: string, path: string) => {
+    if (method === "DELETE") {
+      if (status === "canceled") throw new Error(`Stripe DELETE ${path} failed: No such subscription`);
+      status = "canceled";
+      return { id: subscription, status };
+    }
+    if (path.startsWith("/invoice_payments?")) return { data: [{ invoice: "in_wh_1" }] };
+    if (path === "/invoices/in_wh_1") {
+      return {
+        id: "in_wh_1",
+        created: 1_800_000_000,
+        parent: { subscription_details: { subscription } },
+      };
+    }
+    if (path.startsWith("/invoices?")) return { data: newerPaid };
+    if (path === `/subscriptions/${subscription}`) return { id: subscription, status };
+    return { id: "cbtxn_test" };
+  });
+}
+
+/** The subscriptions we asked Stripe to end. */
+const ended = () =>
+  stripeRequestMock.mock.calls
+    .filter(([method]) => method === "DELETE")
+    .map(([, path, , key]) => [path, key]);
 
 const support = await getEmbeddedPostgresTestSupport();
 const pgvectorOnlyBlocker =
@@ -221,7 +272,8 @@ describeDb("university referral webhook wiring (integration)", () => {
   }, 60_000);
 
   afterEach(async () => {
-    stripeRequestMock.mockClear();
+    stripeRequestMock.mockReset();
+    stripeRequestMock.mockImplementation(async () => ({ id: "cbtxn_test" }));
     await db.delete(universityCreditLedger);
     await db.delete(universityReferrals);
     await db.delete(universityReferralCodes);
@@ -328,16 +380,119 @@ describeDb("university referral webhook wiring (integration)", () => {
     expect(refs[0].status).toBe("pending");
   });
 
-  it("signed charge.refunded reverses the referral credit", async () => {
-    const code = await seedActiveReferrer();
-    await postSignedWebhook(app, checkoutEvent(code));
-    await postSignedWebhook(app, invoicePaidEvent());
-    expect(await balanceFor(REFERRER_EMAIL)).toBe(REFERRAL_REWARD_CENTS);
+  describe("charge.refunded", () => {
+    /** A friend who joined through a referral and has paid once. */
+    async function seedPaidFriend() {
+      const code = await seedActiveReferrer();
+      await postSignedWebhook(app, checkoutEvent(code));
+      await postSignedWebhook(app, invoicePaidEvent());
+      expect(await balanceFor(REFERRER_EMAIL)).toBe(REFERRAL_REWARD_CENTS);
+      stripeRequestMock.mockClear();
+    }
 
-    const refunded = await postSignedWebhook(app, chargeRefundedEvent());
-    expect(refunded.status).toBe(200);
-    expect(refunded.body).toEqual({ received: true, type: "charge.refunded" });
-    expect(await balanceFor(REFERRER_EMAIL)).toBe(0);
+    async function friendStatus() {
+      const [member] = await db
+        .select({ status: universityMembers.status })
+        .from(universityMembers)
+        .where(sql`LOWER(email) = ${REFERRED_EMAIL}`);
+      return member.status;
+    }
+
+    it("all of the newest payment given back: the credit goes back and the membership ends", async () => {
+      await seedPaidFriend();
+      // A newer invoice that took no money is not a payment.
+      stripeForRefund({ newerPaid: [{ id: "in_wh_zero", amount_paid: 0 }] });
+
+      const refunded = await postSignedWebhook(app, chargeRefundedEvent());
+      expect(refunded.status).toBe(200);
+      expect(refunded.body).toEqual({ received: true, type: "charge.refunded" });
+      expect(await balanceFor(REFERRER_EMAIL)).toBe(0);
+      expect(ended()).toEqual([[`/subscriptions/${REFERRED_SUB}`, "sk_test_university"]]);
+
+      // Stripe reports the end, and that closes the membership.
+      await postSignedWebhook(app, subscriptionDeletedEvent());
+      expect(await friendStatus()).toBe("cancelled");
+    });
+
+    it("the same refund delivered twice acts once", async () => {
+      await seedPaidFriend();
+      stripeForRefund();
+      await postSignedWebhook(app, chargeRefundedEvent());
+      const again = await postSignedWebhook(app, chargeRefundedEvent());
+      expect(again.status).toBe(200);
+      expect(await balanceFor(REFERRER_EMAIL)).toBe(0);
+      expect(ended()).toHaveLength(1);
+    });
+
+    it("part of the payment given back changes nothing", async () => {
+      await seedPaidFriend();
+      stripeForRefund();
+      const res = await postSignedWebhook(
+        app,
+        chargeRefundedEvent({ amount_refunded: 2000, refunded: false }),
+      );
+      expect(res.status).toBe(200);
+      expect(await balanceFor(REFERRER_EMAIL)).toBe(REFERRAL_REWARD_CENTS);
+      expect(stripeRequestMock).not.toHaveBeenCalled();
+      expect(await friendStatus()).toBe("active");
+    });
+
+    it("an older payment given back takes its own credit back and ends nothing", async () => {
+      await seedPaidFriend();
+      stripeForRefund({ newerPaid: [{ id: "in_wh_2", amount_paid: 5000 }] });
+      const res = await postSignedWebhook(app, chargeRefundedEvent());
+      expect(res.status).toBe(200);
+      expect(await balanceFor(REFERRER_EMAIL)).toBe(0);
+      expect(ended()).toHaveLength(0);
+      expect(await friendStatus()).toBe("active");
+    });
+
+    it("a refund of something else the member bought leaves the membership alone", async () => {
+      await seedPaidFriend();
+      stripeForRefund({ subscription: "sub_voice_addon" });
+      const res = await postSignedWebhook(app, chargeRefundedEvent());
+      expect(res.status).toBe(200);
+      expect(await balanceFor(REFERRER_EMAIL)).toBe(REFERRAL_REWARD_CENTS);
+      expect(ended()).toHaveLength(0);
+    });
+
+    it("a refund for somebody who is no member asks Stripe nothing", async () => {
+      await seedPaidFriend();
+      stripeForRefund();
+      const res = await postSignedWebhook(app, chargeRefundedEvent({ customer: "cus_other_product" }));
+      expect(res.status).toBe(200);
+      expect(stripeRequestMock).not.toHaveBeenCalled();
+    });
+
+    it("refunded and ended in one step at Stripe: the credit still goes back", async () => {
+      await seedPaidFriend();
+      stripeForRefund({ status: "canceled" });
+      // Either message can arrive first.
+      const before = await postSignedWebhook(app, chargeRefundedEvent());
+      expect(before.status).toBe(200);
+      expect(await balanceFor(REFERRER_EMAIL)).toBe(0);
+      expect(ended()).toHaveLength(0);
+
+      await db.delete(universityCreditLedger).where(sql`kind = 'referral_reversed'`);
+      await postSignedWebhook(app, subscriptionDeletedEvent());
+      const after = await postSignedWebhook(app, chargeRefundedEvent());
+      expect(after.status).toBe(200);
+      expect(await balanceFor(REFERRER_EMAIL)).toBe(0);
+      expect(ended()).toHaveLength(0);
+    });
+
+    it("when Stripe cannot be asked it answers 500, so that Stripe delivers the refund again", async () => {
+      await seedPaidFriend();
+      stripeRequestMock.mockRejectedValue(new Error("Stripe is down"));
+      const res = await postSignedWebhook(app, chargeRefundedEvent());
+      expect(res.status).toBe(500);
+
+      stripeForRefund();
+      const again = await postSignedWebhook(app, chargeRefundedEvent());
+      expect(again.status).toBe(200);
+      expect(await balanceFor(REFERRER_EMAIL)).toBe(0);
+      expect(ended()).toHaveLength(1);
+    });
   });
 
   it("rejects a tampered signature with 400 (real verification, nothing written)", async () => {
