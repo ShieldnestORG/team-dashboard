@@ -7,6 +7,20 @@ until they ship to production.
 
 ## [Unreleased]
 
+### One price catalog (2026-12-25)
+
+- Every product and plan, with sold limits and where the charge is resolved, is in
+  `packages/shared/src/pricing-catalog.json`. New public route `GET /api/pricing/catalog` serves its public cut
+  (`pricing-catalog.public.json`, no internal fields). No checkout changed, no migration.
+- `docs/PRICING.md` is generated from it; `docs/guides/change-a-price.md` is the checklist.
+- `pnpm check:prices` (also in the PR workflow) fails when PRICING.md is stale or a new hand-typed price appears.
+  A drift test compares the catalog with the plan seeds and the code constants.
+- Corrected: affiliate guides (Site Score Audit $19, Growth $199, Pro $499, Intel API quotas and fourth tier name,
+  AEO Growth saving), demographic report (All-Inclusive is per month), structure diagram (Watchtower $49, five
+  engines).
+  Also: rescan cadence (monthly, weekly on Pro) and Partner mention counts (2 and 8) in the affiliate guides; prices
+  and savings in the bundles, All-Inclusive and Partner Network PRDs.
+
 ### Coherent Education membership: failed payment, refund, pause, note titles (2026-12-25, #245 #246 #247 #248)
 
 - **Failed payment (#248).** When a renewal payment fails, the member area stays open for 14 days from the first failed

@@ -33,7 +33,7 @@ A scrape of the public surfaces, grouped by what they actually do for revenue:
 - **Directory Listings** — `directory.coherencedaddy.com` — paid AI-citation placement, $199 / $499 / $1,499/mo.
 - **Partner Network** — `coherencedaddy.com/partners` + microsite at `{slug}.coherencedaddy.com` — content-mention subscription, $49 / $149 / $499/mo.
 - **Intel API** — `api.coherencedaddy.com` (pricing at `/intel/pricing`) — data API, $0 / $19 / $49 / $199/mo.
-- **Bundles** — `/bundles` — packaged combinations, $199 / $499 / $1,299/mo + All-Inclusive $2,499/yr.
+- **Bundles** — `/bundles` — packaged combinations, $199 / $499 / $1,299/mo + All-Inclusive $2,499/mo.
 
 ### Vertical directories (specialized Directory Listings spinouts)
 - Faith-Tech Directory, Cosmos IBC Directory, EigenLayer AVS Directory — niche placements that sit under the Directory rails but have their own audience profile.

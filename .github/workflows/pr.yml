@@ -120,6 +120,9 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Check prices
+        run: pnpm check:prices
+
       - name: Typecheck
         run: pnpm -r typecheck
 
