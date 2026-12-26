@@ -86,6 +86,7 @@ Storefront-side route changes (coherencedaddy-landing):
 ## Rules
 
 - **Where new pricing goes:** team-dashboard DB (`creditscore_plans`, `bundle_plans`, etc.) — **never** hardcoded in storefront.
+- **The one price list:** `packages/shared/src/pricing-catalog.json` ([Prices](PRICING.md), [Change a price](guides/change-a-price.md)).
 - **Where new Stripe webhooks go:** team-dashboard — single pipeline, one signature verifier, one pool of event handlers.
 - **Where UI lives:** coherencedaddy-landing — pricing pages, checkout CTAs, report viewers, marketing copy. *(As built, noted 2026-12-25: the bundles and Intel API pricing pages are routes of this repo's own UI, `/bundles` and `/intel/pricing` in `ui/src/App.tsx`, and the portal upsell cards link to them on `api.coherencedaddy.com`.)*
 - **Where crons run:**

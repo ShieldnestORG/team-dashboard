@@ -76,7 +76,7 @@ only `{id, kind, createdAt}`. No "show value" affordance exists.
 | POST | `/login` | none | Body `{email}`. Always returns `{ok: true}` (no enumeration). Stores a `customer_magic_links` row and dispatches the email via `sendCreditscoreEmail` with `kind: "portal_magic_link"` (fields: `actionUrl`, `ttlMinutes`, `email`, `expiresAt`). Storefront template: `emails/portal-magic-link.tsx` in coherencedaddy-landing. |
 | GET | `/auth?token=…` | none | Consumes token, sets cookie, 302 to `${PORTAL_BASE_URL}/`. Failures redirect to `/auth?error=…`. |
 | POST | `/logout` | cookie | Clears cookie. |
-| GET | `/me` | cookie | Returns `{account, entitlements: {creditscore, bundles}}`. Joins on email for creditscore; on `stripe_customer_id` for bundles. |
+| GET | `/me` | cookie | Returns `{account, entitlements: {creditscore, bundles, watchtower, university, universityPaymentHold}}`. Joins on email for creditscore; on `stripe_customer_id` for bundles. |
 | GET | `/credentials` | cookie | Lists `{id, kind, createdAt}` only. Never plaintext. |
 | POST | `/credentials` | cookie | Body `{kind, value}`. Soft-revokes any prior active credential of the same kind. |
 | DELETE | `/credentials/:id` | cookie | Soft-revoke (sets `revoked_at`). |
@@ -97,15 +97,43 @@ V1 resolves on **email** only (no multi-tenant workspaces yet):
 ### University membership access
 
 One rule (`server/src/services/university-access.ts`): a `university_members` row
-with status `active` or `past_due` has access. `pending` (payment not cleared yet)
-and `cancelled` do not. It applies to the `/me` entitlement **and** to every
-member API endpoint under `/api/portal/university/*` (403
+with status `active` has access, and one with status `past_due` for 14 days after
+the renewal payment first failed (`past_due_since`). After that the member area is
+closed until a payment goes through. `pending` (payment not cleared yet) and
+`cancelled` have no access. The rule applies to the `/me` entitlement **and** to
+every member API endpoint under `/api/portal/university/*` (403
 `{"error": "University membership required"}`).
 
-Billing is the exception: `POST /stripe-portal` stays status-blind, so a cancelled
-member can still reach their Stripe billing page. The `/university/cancel`,
-`/university/pause` and `/university/reactivate` actions are member endpoints and
-answer 403 once a membership has ended.
+| Days since the payment first failed | What happens |
+|---|---|
+| 0 | Email "your card bounced" (touch 1), from the Stripe webhook |
+| 3 | Second email (touch 2), `university:dunning-d3` |
+| 7 | Third email (touch 3) and the final warning, `university:dunning-d7` |
+| 14 | The member area closes. `/me` returns `university: null` and `universityPaymentHold: { since }`, so the portal can ask for a working card |
+| Any day a payment goes through | Status back to `active`, everything open again, nothing lost |
+
+A closed membership still runs at Stripe. So checkout keeps refusing a second one
+for the same email, and these stay reachable:
+
+- `POST /stripe-portal` is status-blind: anyone who ever had a membership, a
+  cancelled member too, can reach their Stripe billing page.
+- `POST /university/cancel` answers a closed membership as well. It asks Stripe
+  how the subscription stands. When the last payment failed it ends at once
+  (`status: "canceled"`): Stripe stops trying the card, and our own rows close
+  without waiting for Stripe's message. Otherwise the member keeps the period
+  they paid for (`status: "canceling"`). A member with two subscriptions that are
+  still billed gets both ended.
+
+`/university/pause` and `/university/reactivate` are ordinary member endpoints.
+All three answer 403 once a membership has ended.
+
+A pause is one free month, at most once in twelve months, and the membership stays
+open during it. It skips exactly one renewal: the server asks Stripe for the renewal
+date and lets collection resume one day before the renewal after that. Each pause is a
+`university_paused` row in `customer_action_log`, written before Stripe is told and
+removed again if Stripe refuses. `/university/pause` answers 409 with a sentence for the
+member when the free month is used, for a yearly membership, while a payment is failing,
+and when the membership is already paused or set to end.
 
 Future work (out of scope for MVP): a customer can have multiple companies and
 a portal session can switch between them.

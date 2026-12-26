@@ -531,8 +531,9 @@ export function universityAdminRoutes(db: Db) {
 
   // -------------------- POST /members/:id/cancel --------------------
   // Cancel-at-period-end on Stripe (member keeps access through the paid
-  // period); the webhook mirrors status into the DB. Mirrors portal.ts
-  // POST /university/cancel.
+  // period); the webhook mirrors status into the DB. The member's own cancel
+  // (portal.ts POST /university/cancel) goes further: with an unpaid renewal it
+  // ends at once, and it covers a second subscription. This one does neither.
   //
   // AUDIT: every hit here is already logged by the logAdminAccess middleware
   // mounted at the top of this router (admin_access_log row per request) — no

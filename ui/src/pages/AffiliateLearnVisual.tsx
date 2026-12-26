@@ -261,7 +261,9 @@ function TrendSpark({
 function TierCards({ tiers }: { tiers: Array<{ name: string; price: string; blurb?: string }> }) {
   return (
     <Frame pad="p-5 sm:p-6">
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      <div
+        className={`grid grid-cols-1 gap-3 ${tiers.length === 4 ? "sm:grid-cols-2 lg:grid-cols-4" : "sm:grid-cols-3"}`}
+      >
         {tiers.map((t, i) => {
           const featured = i === tiers.length - 1;
           return (

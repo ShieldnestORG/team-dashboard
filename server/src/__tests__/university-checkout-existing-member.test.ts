@@ -79,6 +79,13 @@ describeDb("POST /api/university/checkout — existing member (integration)", ()
         .insert(universityMembers)
         .values({ email: `${status}@existing.test`, status });
     }
+    // Payment failed 15 days ago: the member area is closed, but Stripe still
+    // bills this membership.
+    await db.insert(universityMembers).values({
+      email: "closed@existing.test",
+      status: "past_due",
+      pastDueSince: new Date(Date.now() - 15 * 24 * 60 * 60 * 1000),
+    });
     app = express();
     app.use(express.json());
     app.use("/api/university", universityCheckoutRoutes(db));
@@ -100,6 +107,7 @@ describeDb("POST /api/university/checkout — existing member (integration)", ()
   it.each([
     ["active@existing.test", "active@existing.test"],
     ["past_due@existing.test", "past_due@existing.test"],
+    ["closed@existing.test", "closed@existing.test"],
   ])(
     "%s gets the neutral answer, no Stripe session, and one sign-in mail",
     async (email, to) => {

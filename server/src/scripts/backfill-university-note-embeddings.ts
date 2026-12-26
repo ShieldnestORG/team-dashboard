@@ -8,8 +8,8 @@
 // ---------------------------------------------------------------------------
 //
 // Coherent Ones University — Smart Notes semantic search. One-shot backfill:
-// embeds every member note that has real signal (body >= 40 chars, matching the
-// enrichment guard) and still has a NULL embedding, then writes the 1024-dim
+// embeds every member note that has real signal (body >= 40 chars, matching
+// notes-embedding.ts) and still has a NULL embedding, then writes the 1024-dim
 // BGE-M3 vector into university_notes.embedding as a raw `::vector` cast (the
 // same raw-SQL pattern intel_reports uses — the column is NOT in the drizzle
 // schema).

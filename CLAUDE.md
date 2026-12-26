@@ -103,6 +103,8 @@ Production is split across Vercel (frontend) and VPS4 (backend + admin + the Pos
 
 ## Reference Docs
 - [System Overview](docs/architecture/system-overview.md) — Ecosystem and core systems.
+- [Prices](docs/PRICING.md) — Every product and plan, generated from `packages/shared/src/pricing-catalog.json` (its public cut is served at `/api/pricing/catalog`). Do not hand-edit.
+- [Change a price](docs/guides/change-a-price.md) — The one checklist. **Read before changing any price or sold limit.** `pnpm check:prices` fails on a stale PRICING.md or a new hand-typed price.
 - [Org Structure](docs/architecture/org-structure.md) — 508(c)(1)(A) governance → ShieldNest → ventures → storefronts flow chart; Hostinger WooCommerce shop detail.
 - [Project Structure](docs/architecture/project-structure.md) — Directory map and key files.
 - [Cron Inventory](docs/operations/cron-inventory.md) — Scheduled jobs and ownership.

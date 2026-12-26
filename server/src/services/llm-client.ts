@@ -109,8 +109,8 @@ export interface LlmCallOptions {
   timeoutMs?: number;
   /**
    * Never fall back to the other provider on primary failure — rethrow instead.
-   * For cost-pinned callers (e.g. notes enrichment) that must NOT spend on the
-   * metered Claude account when the Ollama primary hiccups at runtime.
+   * For cost-pinned callers that must NOT spend on the metered Claude account
+   * when the Ollama primary hiccups at runtime.
    */
   disableFallback?: boolean;
 }
