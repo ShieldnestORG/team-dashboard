@@ -16,6 +16,7 @@ import type { Db } from "@paperclipai/db";
 import { customerAccounts, watchtowerSubscriptions } from "@paperclipai/db";
 import { registerCronJob } from "./cron-registry.js";
 import { runSubscription } from "./watchtower-monitor.js";
+import { ALL_ENGINES } from "./watchtower-engines/index.js";
 import {
   buildDashboardRunUrl,
   buildManageSubscriptionUrl,
@@ -114,6 +115,16 @@ export async function runWeeklyWatchtowerJobs(
   let totalMentions = 0;
   let errors = 0;
   let skippedNoRecipient = 0;
+
+  const skippedEngines = ALL_ENGINES.filter((a) => !a.enabled()).map((a) => a.id);
+  if (subs.length > 0 && skippedEngines.length > 0) {
+    sendProductAlert(
+      "watchtower_engine_skipped",
+      "weekly",
+      `Watchtower: ${skippedEngines.length} engine(s) not asked this week`,
+      `No API key is set for: ${skippedEngines.join(", ")}. Weekly digests for this cycle do not include them.`,
+    );
+  }
 
   let cursor = 0;
   const workers = Array.from({

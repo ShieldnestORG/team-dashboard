@@ -31,17 +31,20 @@ import {
   handleWatchtowerSubscriptionUpdated,
   handleWatchtowerSubscriptionDeleted,
 } from "../services/watchtower-stripe-handler.js";
+import { METADATA_VALUE_MAX, splitMetadata } from "../services/watchtower-metadata.js";
 import { logger } from "../middleware/logger.js";
 
 // PRD-default cap; the schema's HARD_PROMPT_CEILING (50) is a separate
 // runtime backstop, NOT what the public route enforces.
 const ROUTE_PROMPT_CAP = 25;
 const LOOKUP_KEY = "watchtower_monthly";
-// Prompts reach the webhook as JSON inside one Stripe metadata value (Stripe
-// caps a value at 500 characters). JSON cut at this length does not parse and
-// the webhook would create the subscription with zero prompts, so a longer
-// list is refused here instead of cut.
-const PROMPTS_METADATA_MAX = 490;
+// Prompts reach the webhook as JSON in Stripe metadata, split over several
+// values (services/watchtower-metadata.ts). Cut JSON does not parse and the
+// webhook would create the subscription with zero prompts, so a list over this
+// total (10 values) is refused here instead of cut.
+const PROMPTS_TOTAL_MAX = 4900;
+// The storefront form's maxLength for the brand description.
+const GROUND_TRUTH_MAX = 1500;
 const COMPETITORS_MAX = 5;
 const COMPETITOR_NAME_MAX = 80;
 
@@ -168,7 +171,10 @@ export function watchtowerCheckoutRoutes(db: Db): Router {
     const domain = asString(body.domain);
     const email = asString(body.email).toLowerCase();
     const returnUrl = ownReturnUrl(asString(body.returnUrl));
-    const groundTruth = asString(body.groundTruth);
+    // A cut may land inside a two-unit character; half of one cannot be sent.
+    const groundTruth = asString(body.groundTruth)
+      .slice(0, GROUND_TRUTH_MAX)
+      .replace(/[\uD800-\uDBFF]$/, "");
     const prompts = asPrompts(body.prompts);
     const competitors = asCompetitors(body.competitors);
 
@@ -200,18 +206,18 @@ export function watchtowerCheckoutRoutes(db: Db): Router {
       return;
     }
     const promptsJson = JSON.stringify(prompts);
-    if (promptsJson.length > PROMPTS_METADATA_MAX) {
+    if (promptsJson.length > PROMPTS_TOTAL_MAX) {
       res.status(400).json({
         error:
           "Your prompts are too long in total to start checkout. Use fewer or shorter prompts " +
-          `(about ${PROMPTS_METADATA_MAX} characters in all); you can add more after you subscribe.`,
+          `(about ${PROMPTS_TOTAL_MAX} characters in all); you can add more after you subscribe.`,
       });
       return;
     }
 
     const competitorsJson = competitors?.length ? JSON.stringify(competitors) : "";
-    // Same 500-character metadata cap as prompts.
-    if (competitors === null || competitorsJson.length > PROMPTS_METADATA_MAX) {
+    // One metadata value: 500-character cap.
+    if (competitors === null || competitorsJson.length > METADATA_VALUE_MAX) {
       res.status(400).json({
         error: `competitors must be at most ${COMPETITORS_MAX} short names (${COMPETITOR_NAME_MAX} characters each)`,
       });
@@ -263,16 +269,13 @@ export function watchtowerCheckoutRoutes(db: Db): Router {
           plan: "watchtower_monthly",
           brandName,
           domain,
-          // Stripe metadata values are capped at 500 chars per key; the
-          // length check above refuses anything over PROMPTS_METADATA_MAX,
-          // so the JSON is sent whole and always parses in the webhook.
-          prompts: promptsJson,
+          // Sent whole, as prompts, prompts_2, ...; the webhook joins them.
+          ...splitMetadata("prompts", promptsJson),
           customerEmail: email,
-          // Accuracy-judge ground truth (migration 0123). Stripe caps each
-          // metadata value at 500 chars; truncate to 490 like `prompts`. The
-          // judge tolerates a clipped reference. Only included when supplied
-          // so subscriptions without ground truth keep an unchanged payload.
-          ...(groundTruth ? { ground_truth: groundTruth.slice(0, 490) } : {}),
+          // Accuracy-judge ground truth (migration 0123), split like prompts.
+          // Only included when supplied so subscriptions without ground truth
+          // keep an unchanged payload.
+          ...splitMetadata("ground_truth", groundTruth),
           ...(competitorsJson ? { competitors: competitorsJson } : {}),
         },
       });

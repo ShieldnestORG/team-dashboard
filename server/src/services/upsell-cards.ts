@@ -122,8 +122,9 @@ export function withUtm(
 // Catalog
 // ---------------------------------------------------------------------------
 
-// All URLs are CD storefront destinations (per docs/OWNERSHIP.md — pricing
-// pages live in coherencedaddy-landing).
+// Destinations are not all storefront pages: CreditScore and Agents are on the
+// storefront (coherencedaddy.com); the bundles and Intel API pricing pages are
+// served by this app's own UI (api.coherencedaddy.com).
 const CATALOG: readonly CatalogEntry[] = [
   {
     id: "creditscore-upsell-v1",
@@ -132,7 +133,7 @@ const CATALOG: readonly CatalogEntry[] = [
     body:
       "Watchtower tracks what AI says about you. CreditScore Starter ($49/mo) shows you the schema, content, and competitor gaps that move the needle.",
     cta_label: "Start CreditScore",
-    baseUrl: "https://coherencedaddy.com/tools/creditscore",
+    baseUrl: "https://coherencedaddy.com/creditscore-home",
     priorityByContext: { watchtower: 90, dashboard: 60 },
     defaultPriority: 50,
     eligibility: (user) =>
@@ -145,7 +146,7 @@ const CATALOG: readonly CatalogEntry[] = [
     body:
       "Watchtower + CreditScore + Directory Listing + Partner Network. $499/mo — your current line items run higher separately.",
     cta_label: "See the AEO Growth bundle",
-    baseUrl: "https://coherencedaddy.com/bundles/aeo-growth",
+    baseUrl: "https://api.coherencedaddy.com/bundles",
     priorityByContext: {},
     defaultPriority: 80,
     eligibility: (user) =>
@@ -162,7 +163,7 @@ const CATALOG: readonly CatalogEntry[] = [
     body:
       "Multi-brand seats, priority data refresh, white-label reports. $1,299/mo for teams running CreditScore across 5+ properties.",
     cta_label: "See the AEO Scale bundle",
-    baseUrl: "https://coherencedaddy.com/bundles/aeo-scale",
+    baseUrl: "https://api.coherencedaddy.com/bundles",
     priorityByContext: {},
     defaultPriority: 70,
     eligibility: (user) =>
@@ -175,7 +176,7 @@ const CATALOG: readonly CatalogEntry[] = [
     body:
       "Intel API Pro ($49/mo) gives you raw AEO answer feeds via REST + webhooks. Built for data teams already running Watchtower.",
     cta_label: "View Intel API",
-    baseUrl: "https://coherencedaddy.com/tools/intel-api",
+    baseUrl: "https://api.coherencedaddy.com/intel/pricing",
     priorityByContext: { watchtower: 70 },
     defaultPriority: 40,
     eligibility: (user) =>

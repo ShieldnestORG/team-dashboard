@@ -8,6 +8,8 @@ import { directoryListings, directoryListingEvents, intelCompanies } from "@pape
 import { registerCronJob } from "./cron-registry.js";
 import { contentService } from "./content.js";
 import { businessBrief } from "./partner-content.js";
+import { sendAlert, type AlertType } from "./alerting.js";
+import { safeErrorCode } from "./product-alerts.js";
 import { logger } from "../middleware/logger.js";
 
 const COMPANY_ID =
@@ -92,6 +94,7 @@ async function generateDirectoryMentions(db: Db): Promise<void> {
 
     const agents = TIER_AGENTS[listing.tier] ?? [];
     const toGenerate = agents.slice(0, remaining);
+    const failed: string[] = [];
 
     for (const agent of toGenerate) {
       try {
@@ -114,6 +117,24 @@ async function generateDirectoryMentions(db: Db): Promise<void> {
         });
       } catch (err) {
         logger.error({ err, listingId: listing.listingId, agent }, "directory:mentions — generation failed");
+        failed.push(`${agent.contentType} ${safeErrorCode(err)}`);
+      }
+    }
+
+    if (failed.length > 0) {
+      try {
+        await sendAlert(
+          "directory_fulfillment_failed" as AlertType,
+          `Directory listing not served: content mentions for ${listing.companyName}`,
+          [
+            `Listing id: ${listing.listingId}`,
+            `Tier: ${listing.tier}`,
+            `${failed.length} of ${toGenerate.length} pieces failed (${failed.join(", ")})`,
+          ].join("\n"),
+          { cooldownKey: `directory_fulfillment_failed:${listing.listingId}` },
+        );
+      } catch (err) {
+        logger.error({ err, listingId: listing.listingId }, "directory:mentions — sendAlert failed");
       }
     }
 

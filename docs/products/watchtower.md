@@ -15,7 +15,7 @@ Stripe price ID lives in `docs/deploy/stripe-products.md`. Frequency `daily` is 
 - A **subscription** is one `(brand_name, domain, prompts[])` bundle.
 - Every Monday 09:00 UTC the cron `watchtower:weekly-runs` selects every `status='active'` AND `frequency='weekly'` subscription and runs each prompt against each enabled engine.
 - One row per `(prompt, engine)` lands in `watchtower_results` with: `mentioned`, `sentiment`, `excerpt`, `raw_response` (capped 8 KB), `latency_ms`.
-- One `watchtower_runs` row aggregates the cycle and stores a JSONB summary used by the email digest (per-engine mention counts + top-3 excerpts). Since 2026-12-13 `byEngine[engine]` also has `failed` (cells the engine did not answer) and `engineErrors` lists each failed cell with its error class (e.g. `HTTP 429 RESOURCE_EXHAUSTED after 3 attempts`); a failed cell keeps `raw_response = ''` and `sentiment = 'unknown'` and is **not** a "not mentioned" result. The digest payload carries `engineFailures` (per engine: failed of queried + the most common reason) when any engine failed. After a per-day quota 429 the rest of that run's Gemini cells are not sent and are stored as failures ("daily quota used up earlier in this run (not sent)"; `EngineQuery.run`, one state per engine per run). Customers: `GET /runs/:id` gives each result `answered` (false = did not answer) and the CSV export has a `status` column (`answered` / `did not answer`, with `mentioned` and `sentiment` empty for a failed cell); the portal and the storefront email still show a failed cell as "not mentioned" until their repos change.
+- One `watchtower_runs` row aggregates the cycle and stores a JSONB summary used by the email digest (per-engine mention counts + top-3 excerpts). Since 2026-12-13 `byEngine[engine]` also has `failed` (cells the engine did not answer) and `engineErrors` lists each failed cell with its error class (e.g. `HTTP 429 RESOURCE_EXHAUSTED after 3 attempts`); a failed cell keeps `raw_response = ''` and `sentiment = 'unknown'` and is **not** a "not mentioned" result. The digest payload carries `engineFailures` (per engine: failed of queried + the most common reason) when any engine failed. After a per-day quota 429 the rest of that run's Gemini cells are not sent and are stored as failures ("daily quota used up earlier in this run (not sent)"; `EngineQuery.run`, one state per engine per run). Customers: `GET /runs/:id` gives each result `answered` (false = did not answer) and the CSV export has a `status` column (`answered` / `did not answer`, with `mentioned` and `sentiment` empty for a failed cell); the portal still shows a failed cell as "not mentioned" until its repo changes. The storefront digest email names the engines that did not answer in a "Did not answer this week: ..." line (coherencedaddy pull request 234, merged 2026-12-25 UTC). *(Until 2026-12-25 this said: "the portal and the storefront email still show a failed cell as "not mentioned" until their repos change.")*
 - The digest's `weekStartISO` ("Week of …") is Monday 00:00 UTC of the week the run happens in (until 2026-12-22 it was the signup date, every week).
 - A digest email is sent to the recipient resolved from `watchtower_subscriptions.account_id` → `customer_accounts.email`. If no account is linked, the digest is **skipped with a warning** rather than falling back to a shared ops env address — preventing cross-customer leaks. Per-row send/skip outcomes are logged with the (masked) recipient and surface in the cron summary as `skippedNoRecipient`.
 
@@ -33,11 +33,13 @@ Two design decisions deliberately trade fidelity for shipping speed; both are fl
 
 ### Sentiment
 
-- **Rule:** keyword bag.
-  - `positive` if response contains brand AND any of `recommend, best, great, leading`
-  - `negative` if response contains brand AND any of `avoid, bad, poor, scam`
+- **Rule:** keyword bag, read only from the sentences or lines that contain the matched brand name (or the domain, when the name is absent). A sentence ends at `.`, `!` or `?` followed by a space; a new line also splits.
+  - `positive` if one of them contains any of `recommend, best, great, leading`
+  - else `negative` if one of them contains any of `avoid, bad, poor, scam`
   - else `neutral`. No answer (engine failure or blank answer) = `unknown`.
-- **Why this is bad:** any AI-style "you might want to avoid X if Y" trips negative; "Stripe is the leading processor" trips positive even when paraphrasing third-party copy.
+  - *(Until 2026-12-25 the words were matched anywhere in the response; this said: "`positive` if response contains brand AND any of `recommend, best, great, leading`", and the same for `negative`.)*
+- **Known limit:** a word outside the brand's own sentence or line reads `neutral`. That includes text after an abbreviation ("Acme Inc. is highly recommended.", brand "Acme") and a list lead-in ("We recommend:" on the line above the brand).
+- **Why this is bad:** any AI-style "you might want to avoid Acme if Y" trips negative; "Stripe is the leading processor" trips positive even when paraphrasing third-party copy.
 
 **v2 plan:** classifier prompt that returns `{positive | neutral | negative}` against the surrounding ±200 chars of the brand mention.
 
@@ -45,13 +47,14 @@ Two design decisions deliberately trade fidelity for shipping speed; both are fl
 
 - **Default 25** prompts/subscription. Most operators don't have more than ~10 distinct buyer-intent queries; 25 is the SaaS-norm sweet spot.
 - **Hard ceiling 50.** Enforced in `services/watchtower-monitor.ts` (`HARD_PROMPT_CEILING`). Per `CLAUDE.md` cost protection — a runaway prompt list at 50 × 5 engines = 250 LLM calls per subscription per run; at the math below that's still under $0.05/run, but we want the budget brake to be deliberate.
-- **Checkout size limit (2026-12-13).** The paid checkout carries the prompts to the webhook as JSON in one Stripe metadata value (Stripe caps a value at 500 characters). `POST /api/watchtower/checkout` refuses with a 400 when that JSON is longer than 490 characters (`PROMPTS_METADATA_MAX`, roughly 8 short prompts); the signup form shows the message. Until then the route cut the JSON at 490 characters, the cut JSON failed to parse, and the webhook created the subscription with zero prompts and no error. More prompts can be added after subscribing (`PATCH /api/watchtower/subscriptions/:id/prompts`). *(Until 2026-12-22 competitors typed on the paid form were not read by the checkout route.)*
+- **Checkout size limit (2026-12-25).** The paid checkout carries the prompts to the webhook as JSON in Stripe metadata, split over `prompts`, `prompts_2`, ... at most 490 characters each (Stripe caps a value at 500; `services/watchtower-metadata.ts`), and the webhook joins them. `POST /api/watchtower/checkout` refuses with a 400 when the whole JSON is longer than 4900 characters (`PROMPTS_TOTAL_MAX`); the signup form shows the message. `groundTruth` is split the same way (`ground_truth`, `ground_truth_2`, ...) and cut at 1500 characters (`GROUND_TRUTH_MAX`). `competitors` stays in one value (490 characters at most). *(Until 2026-12-25 this said: "The paid checkout carries the prompts to the webhook as JSON in one Stripe metadata value ... refuses with a 400 when that JSON is longer than 490 characters (`PROMPTS_METADATA_MAX`, roughly 8 short prompts)"; `ground_truth` was then cut at 490. Until 2026-12-13 the route cut the prompts JSON at 490 characters, the cut JSON failed to parse, and the webhook created the subscription with zero prompts and no error.)* More prompts can be added after subscribing (`PATCH /api/watchtower/subscriptions/:id/prompts`). *(Until 2026-12-22 competitors typed on the paid form were not read by the checkout route.)*
 - **Competitors (2026-12-22, migration 0159).** Checkout takes `competitors`: at most 5 names of 80 characters, trimmed, repeats dropped (`400` otherwise), stored on `watchtower_subscriptions.competitors`. Each run counts the answers that contain each name (the same substring rule as the brand, but with no domain match) and the digest carries `competitors: [{ name, mentions }]`; the key is absent when none were named. Not included: competitor sentiment or excerpts, the portal run viewer, editing the list after checkout, and subscriptions bought before this change.
 
 ## Checkout rules (`POST /api/watchtower/checkout`)
 
 - With `WATCHTOWER_ENABLED` not `"true"` (the switch that starts the weekly job) the route answers `503 { "error": "Watchtower sign-up is not open right now. You have not been charged." }` and creates no Stripe session (2026-12-22; before, it sold the plan anyway).
 - The owner gets an immediate `watchtower_run_failed` alert when a subscriber's weekly run fails, the digest is not accepted by the storefront, or there is no address to send to; and one when the whole cycle throws.
+- The owner also gets `watchtower_engine_skipped` at the start of a weekly cycle that has at least one active weekly subscription and at least one of the five engines without an API key; it names those engines (2026-12-25). Manual and test runs do not send it.
 - `returnUrl` (optional, legacy) is honoured only when it is an `https` address on `coherencedaddy.com` or a subdomain of it; anything else is ignored and the default addresses are used (2026-12-22).
 
 ## Welcome email
@@ -153,6 +156,7 @@ PR for the source list).
 - Cron: `server/src/services/watchtower-cron.ts`
 - Read-only routes: `server/src/routes/watchtower.ts`
 - Checkout + webhook: `server/src/routes/watchtower-checkout.ts`
+- Long Stripe metadata values (split and join): `server/src/services/watchtower-metadata.ts`
 - Free-tool routes: `server/src/routes/answer-check.ts`
 - Stripe handlers: `server/src/services/watchtower-stripe-handler.ts`
 - Email callback: `server/src/services/watchtower-email-callback.ts`
@@ -175,13 +179,18 @@ PR for the source list).
 
 ## Changelog
 
+- **2026-12-25** — **Paid-service check fixes.** Checkout splits long prompts (up to 4900 characters of JSON)
+  and `groundTruth` (up to 1500) over several Stripe metadata values; sentiment is read only from the
+  sentences or lines that name the brand; a weekly cycle with an engine that has no API key alerts the
+  owner (`watchtower_engine_skipped`).
 - **2026-12-13** — **"Did not answer" + follow-ups** (`fix/cd-followups-1213`, stacks on #234). Run API
   `answered` per result; CSV `status` column (failed cell: `did not answer`, mentioned/sentiment empty);
   after a per-day Gemini quota the run's other Gemini cells are not sent (still failures); "Run now"
   counts runs in progress toward the caps (`manual_run_in_progress`) and answers 202 `running` after
   `WATCHTOWER_MANUAL_RUN_WAIT_MS`. Portal (app-coherencedaddy-portal `run-accordion.tsx`,
   `engine-grid.tsx`) and storefront email (coherencedaddy-landing `lib/watchtower-email.ts`) changes are
-  still needed for customers to SEE "did not answer".
+  still needed for customers to SEE "did not answer". *(2026-12-25: the storefront email part merged in
+  coherencedaddy pull request 234; the portal part was not checked.)*
 - **2026-12-13** — Checkout refuses prompts too long for Stripe metadata (was: cut, then zero prompts
   stored), and answers `checkoutUrl` as well as `url`: the storefront signup form
   (coherencedaddy-landing `components/tools/WatchtowerSignup.tsx`) reads `json.checkoutUrl`.
@@ -191,8 +200,10 @@ PR for the source list).
   adapter's error. Now: Gemini calls in a run are spaced and retried (bounded, honours Google's retry
   delay, no retry on a per-day quota), the default model is `gemini-3.5-flash-lite`, a 200 without text
   is a failure with its reason, and failures are stored in the run summary (`failed`, `engineErrors`) and
-  the digest payload (`engineFailures`). The storefront digest template does not render
-  `engineFailures` yet (coherencedaddy-landing follow-up), and the portal still shows a failed cell as
+  the digest payload (`engineFailures`). The storefront digest template renders `engineFailures` as a
+  "Did not answer this week: ..." line since coherencedaddy pull request 234, merged 2026-12-25 UTC *(until
+  2026-12-25 this said: "The storefront digest template does not render `engineFailures` yet
+  (coherencedaddy-landing follow-up)")*, and the portal still shows a failed cell as
   "Not mentioned" (app-coherencedaddy-portal follow-up: use the run API's `answered`, or an empty
   `rawResponse`; *until the follow-up entry above this said "treat `sentiment = 'unknown'` as no answer",
   which would also mark answered cells that do not name the brand*).

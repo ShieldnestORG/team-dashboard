@@ -23,6 +23,7 @@ import {
 import { callOllamaChat, OLLAMA_MODEL } from "./ollama-client.js";
 import { sendCreditscoreEmail } from "./creditscore-email-callback.js";
 import { getAllRules } from "./aeo-seo-playbook.js";
+import { alertReportEmailNotConfirmed } from "./product-alerts.js";
 import { logger } from "../middleware/logger.js";
 
 // Exported for unit testing.
@@ -279,7 +280,7 @@ export function creditscoreSageStrategist(db: Db) {
       .returning({ id: creditscoreStrategyDocs.id });
 
     if (sub.email) {
-      void sendCreditscoreEmail({
+      const id = await sendCreditscoreEmail({
         kind: "sage_weekly_digest",
         to: sub.email,
         data: {
@@ -291,6 +292,11 @@ export function creditscoreSageStrategist(db: Db) {
         },
         messageId: `sage-weekly-${sub.id}-${weekTag}`,
       });
+      // Unconfirmed: the doc stays a draft.
+      if (!id) {
+        alertReportEmailNotConfirmed("sage_weekly_digest", sub);
+        return { generated: true };
+      }
     }
 
     await db

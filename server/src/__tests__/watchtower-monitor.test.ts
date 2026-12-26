@@ -80,6 +80,21 @@ describe("detectMention (v1)", () => {
     expect(r.mentioned).toBe(true);
     expect(r.sentiment).toBe("neutral");
   });
+
+  it("ignores signal words in sentences that do not name the brand", () => {
+    const r = detectMention("Acme is a tool. Rivalco is the best choice.", "Acme", null);
+    expect(r.sentiment).toBe("neutral");
+  });
+
+  it("reads the sentence that names the brand", () => {
+    const r = detectMention("Rivalco is bad. We recommend Acme.", "Acme", null);
+    expect(r.sentiment).toBe("positive");
+  });
+
+  it("does not split a domain at its dot, and splits on line breaks", () => {
+    const r = detectMention("- acme.io is poor\n- Rivalco is great", "Nothing", "acme.io");
+    expect(r.sentiment).toBe("negative");
+  });
 });
 
 // ---------------------------------------------------------------------------

@@ -90,6 +90,8 @@ interface Purchase {
   // null = no report was stored at all
   reportAge?: number | null;
   reportStatus?: string;
+  updatedAge?: number;
+  compReason?: string;
 }
 
 async function purchase(p: Purchase = {}) {
@@ -107,6 +109,8 @@ async function purchase(p: Purchase = {}) {
       status: p.status ?? "fulfilled",
       stripePaymentIntentId: p.paymentIntent === undefined ? "pi_1" : p.paymentIntent,
       firstReportEmailedAt: p.emailedAt ?? null,
+      compReason: p.compReason ?? null,
+      ...(p.updatedAge === undefined ? {} : { updatedAt: ago(p.updatedAge) }),
     })
     .returning();
   if (p.reportAge !== null) {
@@ -320,6 +324,73 @@ describe("the 6-hour scan", () => {
     });
     await runScheduledScans(testDb.db);
     await vi.waitFor(() => expect(sent().map((s) => s.kind)).toEqual(["monthly_report"]));
+  });
+});
+
+describe("a one-time report whose first audit was lost", () => {
+  const scan = () => runScheduledScans(testDb.db);
+
+  it.each([
+    ["no report row", { reportAge: null }],
+    ["only a pending report row", { reportStatus: "pending" }],
+  ] satisfies Array<[string, Purchase]>)("alerts once, without a new audit, for %s", async (_name, p) => {
+    const id = await purchase({ updatedAge: 20 * MINUTE, ...p });
+    await scan();
+    const raised = await alerts();
+    expect(raised).toHaveLength(1);
+    expect(raised[0]!.body).toContain("no report was made for this one-time purchase");
+    expect(raised[0]!.body).toContain(`Subscription: ${id}`);
+    await scan();
+    expect(await alerts()).toHaveLength(1);
+    expect(mocks.runAudit).not.toHaveBeenCalled();
+    expect(sent()).toEqual([]);
+  });
+
+  it.each([
+    ["younger than the scoring window", { reportAge: null, updatedAge: 5 * MINUTE }],
+    ["older than a week", { reportAge: null, updatedAge: 8 * DAY }],
+    ["already emailed", { reportAge: null, emailedAt: new Date() }],
+    ["unpaid", { reportAge: null, status: "pending" }],
+    ["comped, so nothing was paid", { reportAge: null, compReason: "test", paymentIntent: null }],
+    ["holding a complete report", { emailedAt: new Date() }],
+    ["holding a complete report still unmailed", {}],
+    ["holding a degraded report", { reportStatus: "degraded" }],
+  ] satisfies Array<[string, Purchase]>)("raises nothing for a row %s", async (_name, p) => {
+    await purchase({ updatedAge: 20 * MINUTE, ...p });
+    await scan();
+    expect(await alerts()).toEqual([]);
+  });
+
+  it("raises nothing for a refunded charge", async () => {
+    mocks.stripeRequest.mockImplementation(async () => ({ latest_charge: { refunded: true, amount_refunded: 1900 } }));
+    await purchase({ reportAge: null, updatedAge: 20 * MINUTE });
+    await scan();
+    expect(mocks.stripeRequest).toHaveBeenCalledWith("GET", "/payment_intents/pi_1?expand[]=latest_charge");
+    expect(await alerts()).toEqual([]);
+  });
+
+  it("still tells the owner when the refund check fails", async () => {
+    mocks.stripeRequest.mockRejectedValue(new Error("Stripe GET failed"));
+    await purchase({ reportAge: null, updatedAge: 20 * MINUTE });
+    await scan();
+    expect(await alerts()).toHaveLength(1);
+  });
+
+  it("raises nothing from this check for a monthly plan", async () => {
+    // Its lost first audit is rescanned by the same cycle instead.
+    await purchase({ plan: "starter_monthly", status: "fulfilled", reportAge: null, updatedAge: 20 * MINUTE });
+    await scan();
+    expect(await alerts()).toEqual([]);
+  });
+
+  it("is also checked once shortly after a restart", async () => {
+    await purchase({ reportAge: null, updatedAge: 20 * MINUTE });
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    startCreditscoreCrons(testDb.db);
+    const boot = timers.mock.calls.find((c) => c[1] === 16 * MINUTE);
+    timers.mockRestore();
+    (boot![0] as () => void)();
+    await vi.waitFor(async () => expect(await alerts()).toHaveLength(1), { timeout: 5_000 });
   });
 });
 

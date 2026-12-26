@@ -43,6 +43,7 @@ import { watchtowerSubscriptions, watchtowerPromptVersions } from "@paperclipai/
 import { linkStripeCustomerToAccount } from "./customer-account-linker.js";
 import { logActivity } from "./activity-log.js";
 import { buildWelcomeUrls, sendWatchtowerWelcome } from "./watchtower-email-callback.js";
+import { joinMetadata } from "./watchtower-metadata.js";
 import { logger } from "../middleware/logger.js";
 
 // HARD upper bound enforced at insert time to prevent a malformed metadata
@@ -129,9 +130,9 @@ export async function handleWatchtowerCheckout(
   const brandName = metadata.brandName?.trim();
   const domain = metadata.domain?.trim() || null;
   // Accuracy-judge ground truth (migration 0123). Forwarded from checkout
-  // metadata (truncated to 490 chars there). Null when absent so existing
+  // metadata, split over several keys when long. Null when absent so existing
   // subscriptions and ground-truth-less checkouts stay untouched.
-  const groundTruth = metadata.ground_truth?.trim() || null;
+  const groundTruth = joinMetadata(metadata, "ground_truth").trim() || null;
   const stripeCustomerId =
     typeof session.customer === "string" ? session.customer : null;
   const stripeSubscriptionId =
@@ -160,7 +161,8 @@ export async function handleWatchtowerCheckout(
 
   let prompts: string[] = [];
   try {
-    const parsed = metadata.prompts ? JSON.parse(metadata.prompts) : [];
+    const promptsJson = joinMetadata(metadata, "prompts");
+    const parsed = promptsJson ? JSON.parse(promptsJson) : [];
     if (Array.isArray(parsed)) {
       prompts = parsed
         .filter((p): p is string => typeof p === "string")

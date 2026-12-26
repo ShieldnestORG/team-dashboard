@@ -7,6 +7,28 @@ until they ship to production.
 
 ## [Unreleased]
 
+### Paid services check fixes (2026-12-25)
+
+- Watchtower checkout accepts long prompt lists: the prompts JSON is split over several Stripe metadata values
+  (490 characters each) and joined by the webhook; a list over 4900 characters is refused (was: over 490). The
+  brand description (`groundTruth`) is split the same way and cut at 1500 characters (was: cut at 490).
+- Watchtower sentiment is read only from the sentences or lines that name the brand (was: the whole answer). Text
+  after an abbreviation ("Acme Inc. is highly recommended.") or under a "We recommend:" lead-in reads neutral.
+- New owner alert `watchtower_engine_skipped`: a weekly cycle with subscribers and an engine without an API key.
+- Site Score: new owner alert `creditscore_report_failed` for a scheduled report, score-drop, fix-priority or Sage
+  digest email not confirmed as sent, and for a scheduled scan that throws (at most once per 24h per
+  subscription). The Sage strategy doc is marked `delivered` only when its email is confirmed.
+- Site Score: a paid one-time report whose first audit never finished now alerts the owner
+  (`creditscore_fulfilment_failed`; refunded, disputed and comped purchases are skipped).
+- Directory: monthly content mentions that fail to generate alert the owner, per listing.
+- Answer-check: the 429 reply states what Watchtower gives (weekly runs, manual runs up to 1 a day and 5 in 30
+  days) instead of "unlimited checks".
+- Portal upsell cards: four links changed, to `coherencedaddy.com/creditscore-home`,
+  `api.coherencedaddy.com/bundles` (both bundle cards) and `api.coherencedaddy.com/intel/pricing`.
+- Intel pages: `/billing/success` no longer says "Subscription confirmed" (it greets a buyer back from checkout
+  without claiming payment, else offers the usage check); the pricing page drops "Directory placement bundled"
+  and its "View your key" link now reads "Check your usage".
+
 ### One price catalog (2026-12-25)
 
 - Every product and plan, with sold limits and where the charge is resolved, is in
